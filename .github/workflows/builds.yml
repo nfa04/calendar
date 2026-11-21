@@ -1,0 +1,239 @@
+name: Builds
+
+# Release builds of every platform. Answers "does it still build" and leaves the result as a download
+# (run page -> Artifacts). Nothing is signed with a real key and nothing is published.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - lib/**
+      - packages/**
+      - ios/**
+      - macos/**
+      - windows/**
+      - android/**
+      - linux/**
+      - web/**
+      - pubspec.yaml
+      - pubspec.lock
+      - .github/workflows/builds.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+  # release.yml builds the same things for a version tag and publishes them
+  workflow_call:
+
+# a newer push cancels the run before it on a pull request, but not on main
+concurrency:
+  group: builds-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FLUTTER_VERSION: 3.47.7 # keep in step with ci.yml
+  RETENTION_DAYS: 3 # pull requests only build, they upload nothing (except the Linux bundle the flatpak job needs, kept 1 day)
+
+jobs:
+  apple:
+    name: ${{ matrix.platform }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false # a broken iOS build should not hide the macOS result
+      matrix:
+        include:
+          - platform: ios
+            command: flutter build ios --release --no-codesign
+          - platform: macos
+            command: flutter build macos --release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cocoapods
+          key: pods-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pods-${{ runner.os }}-
+      - run: ${{ matrix.command }}
+      # an .ipa is a zip with Payload/<app>.app in it; this one is unsigned, so it has to be re-signed (AltStore, Sideloadly, Xcode) to run
+      - name: Pack the unsigned .ipa
+        if: matrix.platform == 'ios'
+        run: |
+          mkdir Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry calendar-masha-ios-unsigned.ipa Payload
+      # ditto keeps the symlinks and permissions inside the frameworks, which a plain zip would lose
+      - name: Pack the macOS app
+        if: matrix.platform == 'macos'
+        run: ditto -c -k --keepParent build/macos/Build/Products/Release/calendar_masha.app calendar-masha-macos.zip
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: calendar-masha-${{ matrix.platform }}
+          path: |
+            calendar-masha-ios-unsigned.ipa
+            calendar-masha-macos.zip
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          compression-level: 0
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # --no-web-resources-cdn: CanvasKit and the fonts come from the build itself, not from gstatic.com
+      - run: flutter build web --release --no-web-resources-cdn --no-wasm-dry-run
+      - run: tar -czf calendar-masha-web.tar.gz -C build/web .
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: calendar-masha-web
+          path: calendar-masha-web.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          compression-level: 0
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build windows --release
+      # the installer (Start-menu entry, uninstaller, Visual C++ runtime if missing); the folder stays as the portable version
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          Invoke-WebRequest https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile windows/installer/vc_redist.x64.exe
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\build\windows\x64\runner\Release" "/DOutDir=$PWD\installer-out" "/DRedist=vc_redist.x64.exe" windows/installer/calendar_masha.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: calendar-masha-windows-setup
+          path: installer-out/CalendarMasha-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          compression-level: 0
+      # the whole folder (the .exe, the DLLs and data/) has to stay together
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: calendar-masha-windows-x64
+          path: build/windows/x64/runner/Release
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+
+  # Split APKs (one per CPU kind, much smaller) and the universal one. Two runners so the builds do not share one small disk.
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: calendar-masha-android
+            build_args: --split-per-abi --target-platform android-arm,android-arm64,android-x64
+          - artifact: calendar-masha-android-universal
+            build_args: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/lib/google-cloud-sdk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # signed with the debug key (see android/app/build.gradle.kts): it installs, but it cannot go to a store
+      - run: flutter build apk --release ${{ matrix.build_args }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: ${{ matrix.artifact }}
+          path: build/app/outputs/flutter-apk/*-release.apk
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          compression-level: 0
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - name: Linux build tools and libraries of the plugins
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libjsoncpp-dev liblzma-dev libsqlite3-dev
+      - run: flutter pub get
+      - run: flutter build linux --release
+      # a tarball, because an artifact would lose the executable bit
+      - run: tar -czf calendar-masha-linux-x64.tar.gz -C build/linux/x64/release bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calendar-masha-linux-x64
+          path: calendar-masha-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || env.RETENTION_DAYS }}
+          compression-level: 0
+
+  flatpak:
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: calendar-masha-linux-x64
+      # linux/flatpak/*.yml packages build/linux/x64/release/bundle
+      - run: |
+          mkdir -p build/linux/x64/release
+          tar -xzf calendar-masha-linux-x64.tar.gz -C build/linux/x64/release
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: linux/flatpak/org.nfa04.calendar.yml
+          bundle: calendar-masha.flatpak
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: calendar-masha-linux-flatpak
+          path: calendar-masha.flatpak
+          if-no-files-found: error
+          retention-days: ${{ env.RETENTION_DAYS }}
+          compression-level: 0

@@ -1,0 +1,58 @@
+# Packages a finished `flutter build linux --release` bundle (CI builds it first, see .github/workflows/builds.yml).
+# Locally: flutter build linux --release
+#          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build-dir linux/flatpak/org.nfa04.calendar.yml
+#          flatpak build-bundle repo calendar_masha.flatpak org.nfa04.calendar
+app-id: org.nfa04.calendar # the GTK application id of linux/CMakeLists.txt
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: calendar_masha
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+
+modules:
+  # file_picker opens its dialogs by running zenity, which the runtime does not have.
+  # Inside the sandbox zenity 4 asks the file chooser portal, so the dialog is the one of the desktop.
+  - name: zenity
+    buildsystem: meson
+    config-opts:
+      - -Dmanpage=false
+      - -Dwebkitgtk=false
+    sources:
+      - type: archive
+        url: https://download.gnome.org/sources/zenity/4.2/zenity-4.2.2.tar.xz
+        sha256: 019186a996096ef4fc356e21577b5673f5baa3a29ac8e3d608b753371c18018d
+
+  - name: calendar_masha
+    buildsystem: simple
+    build-options:
+      # stripping would damage the AOT snapshot (libapp.so)
+      strip: false
+      no-debuginfo: true
+    build-commands:
+      - mkdir -p /app/calendar_masha /app/bin
+      - cp -r bundle/. /app/calendar_masha/
+      - ln -s ../calendar_masha/calendar_masha /app/bin/calendar_masha
+      - install -Dm644 icon-128.png /app/share/icons/hicolor/128x128/apps/org.nfa04.calendar.png
+      - install -Dm644 icon-192.png /app/share/icons/hicolor/192x192/apps/org.nfa04.calendar.png
+      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/org.nfa04.calendar.png
+      - install -Dm644 calendar_masha.desktop /app/share/applications/org.nfa04.calendar.desktop
+    sources:
+      - type: dir
+        path: ../../build/linux/x64/release/bundle
+        dest: bundle
+      - type: file
+        path: ../calendar_masha.desktop
+      - type: file
+        path: ../icons/128.png
+        dest-filename: icon-128.png
+      - type: file
+        path: ../icons/192.png
+        dest-filename: icon-192.png
+      - type: file
+        path: ../icons/256.png
+        dest-filename: icon-256.png

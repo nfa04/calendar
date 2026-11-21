@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar Masha
+Comment=Weekly notebook planner with handwriting
+Exec=calendar_masha
+Icon=org.nfa04.calendar
+Terminal=false
+Categories=Office;Calendar;

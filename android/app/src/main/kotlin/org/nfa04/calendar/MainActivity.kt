@@ -1,4 +1,4 @@
-package com.example.calendar_masha
+package org.nfa04.calendar
 
 import io.flutter.embedding.android.FlutterActivity
 
