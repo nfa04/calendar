@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -14,30 +15,43 @@ class PlannerStore {
 
   final Database _db;
 
-  static Future<PlannerStore> open() async {
-    final String path;
+  static const _inkTable =
+      'CREATE TABLE ink (key TEXT PRIMARY KEY, data BLOB NOT NULL)';
+
+  static Future<PlannerStore> open({String? path}) async {
+    if (path != null) {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      return PlannerStore._(await _openAt(path));
+    }
+    final String dbPath;
     if (Platform.isAndroid || Platform.isIOS) {
-      path = p.join(await getDatabasesPath(), 'planner.db');
+      dbPath = p.join(await getDatabasesPath(), 'planner.db');
     } else {
       // Desktop uses the FFI implementation of sqflite.
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
       final dir = await getApplicationSupportDirectory();
       await dir.create(recursive: true);
-      path = p.join(dir.path, 'planner.db');
+      dbPath = p.join(dir.path, 'planner.db');
     }
-    final db = await openDatabase(
+    return PlannerStore._(await _openAt(dbPath));
+  }
+
+  static Future<Database> _openAt(String path) => openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: (db, _) async {
         await db.execute(
             'CREATE TABLE notes (key TEXT PRIMARY KEY, text TEXT NOT NULL)');
         await db.execute(
             'CREATE TABLE day_colors (key TEXT PRIMARY KEY, color INTEGER NOT NULL)');
+        await db.execute(_inkTable);
+      },
+      onUpgrade: (db, from, _) async {
+        if (from < 2) await db.execute(_inkTable);
       },
     );
-    return PlannerStore._(db);
-  }
 
   Future<Map<String, String>> loadNotes() async => {
         for (final r in await _db.query('notes'))
@@ -65,6 +79,22 @@ class PlannerStore {
       await _db.delete('day_colors', where: 'key = ?', whereArgs: [key]);
     } else {
       await _db.insert('day_colors', {'key': key, 'color': color},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
+
+  /// Handwriting, one encoded blob per section key.
+  Future<Map<String, Uint8List>> loadInk() async => {
+        for (final r in await _db.query('ink'))
+          r['key'] as String: r['data'] as Uint8List,
+      };
+
+  /// Saves a section's ink; null deletes the row.
+  Future<void> saveInk(String key, Uint8List? data) async {
+    if (data == null) {
+      await _db.delete('ink', where: 'key = ?', whereArgs: [key]);
+    } else {
+      await _db.insert('ink', {'key': key, 'data': data},
           conflictAlgorithm: ConflictAlgorithm.replace);
     }
   }

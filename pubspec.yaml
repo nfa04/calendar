@@ -42,6 +42,8 @@ dependencies:
   path_provider: ^2.1.6
   flutter_contacts: ^2.6.0
   file_picker: ^13.4.1
+  pen_ink:
+    path: packages/pen_ink
 dev_dependencies:
   flutter_test:
     sdk: flutter

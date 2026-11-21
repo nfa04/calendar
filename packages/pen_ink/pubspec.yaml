@@ -1,0 +1,16 @@
+name: pen_ink
+description: Small pen-ink engine for Flutter - pressure-sensitive strokes, a live layer, stroke eraser and compact serialisation.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.13.5
+  flutter: ">=3.27.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'font_settings.dart';
+import 'ink_book.dart';
 import 'storage/planner_store.dart';
 import 'theme_settings.dart';
 import 'week_spread.dart';
@@ -12,6 +13,8 @@ Future<void> main() async {
   final dayColors = await store.loadDayColors();
   await FontSettings.instance.load();
   await ThemeSettings.instance.load();
+  await InkSettings.instance.load();
+  await InkBook.instance.attach(store);
   runApp(CalendarApp(store: store, notes: notes, dayColors: dayColors));
 }
 

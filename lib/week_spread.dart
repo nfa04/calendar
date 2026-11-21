@@ -8,7 +8,10 @@ import 'package:flutter_contacts/flutter_contacts.dart' as contacts;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'calendar/calendar_service.dart';
+import 'color_wheel.dart';
+import 'ink_book.dart';
 import 'settings_page.dart';
+import 'package:pen_ink/pen_ink.dart';
 import 'theme_settings.dart';
 import 'storage/planner_store.dart';
 
@@ -169,6 +172,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _notes.flush();
+      InkBook.instance.flush();
     }
   }
 
@@ -270,9 +274,16 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     _loadEvents();
   }
 
-  void _setWeek(DateTime monday) {
+  /// On phones only one page of the spread is shown at a time: 0 = Mon–Thu,
+  /// 1 = Fri–Sun + notes.
+  int _half = 0;
+
+  bool get _phone => MediaQuery.sizeOf(context).width < 600;
+
+  void _setWeek(DateTime monday, {int half = 0}) {
     setState(() {
       _mode = _ViewMode.week;
+      _half = half;
       _monday = monday;
       _events = {};
     });
@@ -307,13 +318,32 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     });
   }
 
-  void _shift(int dir) => _mode == _ViewMode.week
+  void _shift(int dir) => _mode == _ViewMode.week && _phone
+      ? _shiftPage(dir)
+      : _mode == _ViewMode.week
       ? _flipTo(DateTime(_monday.year, _monday.month, _monday.day + 7 * dir))
       : _setMonth(DateTime(_month.year, _month.month + dir));
 
-  void _goToToday() => _mode == _ViewMode.week
-      ? _flipTo(_mondayOf(DateTime.now()))
-      : _setMonth(DateTime.now());
+  /// Phone: step one page at a time, crossing into the neighbouring week.
+  void _shiftPage(int dir) {
+    final h = _half + dir;
+    if (h == 0 || h == 1) {
+      setState(() => _half = h);
+    } else {
+      _setWeek(DateTime(_monday.year, _monday.month, _monday.day + 7 * dir),
+          half: dir > 0 ? 0 : 1);
+    }
+  }
+
+  void _goToToday() {
+    if (_mode != _ViewMode.week) return _setMonth(DateTime.now());
+    final now = DateTime.now();
+    if (_phone) {
+      _setWeek(_mondayOf(now), half: now.weekday >= 5 ? 1 : 0);
+    } else {
+      _flipTo(_mondayOf(now));
+    }
+  }
 
   void _selectMode(_ViewMode mode) {
     Navigator.of(context).pop(); // close the drawer
@@ -377,6 +407,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     return Scaffold(
       key: _scaffoldKey,
       backgroundColor: _deskColor,
+      // In the week view the keyboard overlays the pages instead of squeezing
+      // them; _Page makes room for the day being typed in itself.
+      resizeToAvoidBottomInset: _mode != _ViewMode.week,
       drawer: _MenuDrawer(
         mode: _mode,
         onSelectMode: _selectMode,
@@ -396,7 +429,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                 onConnect: _supported && !_hasAccess
                     ? () => _loadEvents(requestAccess: true)
                     : null,
+                showPen: _mode == _ViewMode.week,
               ),
+              if (_mode == _ViewMode.week) const _InkToolbar(),
               const SizedBox(height: 12),
               Expanded(
                 child: _mode == _ViewMode.month
@@ -406,7 +441,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                         notes: _notes,
                         dayColors: _dayColors,
                         // Tapping a day opens its week; long-press colours it.
-                        onDayTap: (d) => _setWeek(_mondayOf(d)),
+                        onDayTap: (d) =>
+                            _setWeek(_mondayOf(d), half: d.weekday >= 5 ? 1 : 0),
                         onDayStyle: _styleDay,
                       )
                     : GestureDetector(
@@ -416,7 +452,13 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                           if (v < -300) _shift(1);
                           if (v > 300) _shift(-1);
                         },
-                        child: _turning == null
+                        child: _phone
+                            ? _BookFrame(
+                                child: _Page(
+                                    sections: sections.sublist(
+                                        _half * 4, _half * 4 + 4),
+                                    notes: _notes))
+                            : _turning == null
                             ? _Book(
                                 // Left page: Mon–Thu. Right: Fri–Sun + notes.
                                 left: _Page(
@@ -513,7 +555,11 @@ class _Header extends StatelessWidget {
     required this.onNext,
     required this.onToday,
     this.onConnect,
+    this.showPen = false,
   });
+
+  /// Whether to offer the handwriting pen button.
+  final bool showPen;
 
   final String title;
   final VoidCallback onMenu, onPrev, onNext, onToday;
@@ -530,9 +576,13 @@ class _Header extends StatelessWidget {
             onPressed: onMenu,
             icon: Icon(Icons.menu, color: _inkColor)),
         const SizedBox(width: 4),
-        Text(title,
-            style: TextStyle(
-                color: _inkColor, fontSize: 20, fontWeight: FontWeight.w300)),
+        Flexible(
+          child: Text(title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                  color: _inkColor, fontSize: 20, fontWeight: FontWeight.w300)),
+        ),
         const Spacer(),
         if (onConnect != null)
           TextButton(
@@ -542,6 +592,17 @@ class _Header extends StatelessWidget {
         TextButton(
             onPressed: onToday,
             child: Text('Today', style: TextStyle(color: _mutedColor))),
+        if (showPen)
+          ListenableBuilder(
+            listenable: InkSettings.instance,
+            builder: (context, _) => IconButton(
+              tooltip: 'Handwriting',
+              onPressed: InkSettings.instance.togglePen,
+              isSelected: InkSettings.instance.penOn,
+              icon: Icon(Icons.edit_outlined, color: _mutedColor),
+              selectedIcon: Icon(Icons.edit, color: _inkColor),
+            ),
+          ),
         IconButton(
             onPressed: onPrev,
             icon: Icon(Icons.chevron_left, color: _inkColor)),
@@ -645,24 +706,100 @@ class Section {
   final bool canInvite;
 }
 
-class _Page extends StatelessWidget {
+class _Page extends StatefulWidget {
   const _Page({required this.sections, required this.notes});
 
   final List<Section> sections;
   final Notes notes;
 
   @override
+  State<_Page> createState() => _PageState();
+}
+
+class _PageState extends State<_Page> {
+  static const _pad = 9.0;
+  static const _compact = 44.0; // a squeezed day: its header and a sliver
+
+  int? _focused;
+
+  /// Distance from the page's bottom edge to the bottom of the screen,
+  /// measured after layout; the keyboard covers whatever reaches below it.
+  double _gapBelow = 0;
+
+  void _measure() {
+    if (!mounted) return;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+    final gap = MediaQuery.sizeOf(context).height - bottom;
+    if ((gap - _gapBelow).abs() > 0.5) setState(() => _gapBelow = gap);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    final sections = widget.sections;
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: Column(
-        children: [
-          for (var i = 0; i < sections.length; i++) ...[
-            if (i > 0) const SizedBox(height: 6),
-            Expanded(child: _SectionView(section: sections[i], notes: notes)),
-          ],
-        ],
-      ),
+      padding: const EdgeInsets.symmetric(vertical: _pad),
+      child: LayoutBuilder(builder: (context, box) {
+        final h = box.maxHeight;
+        final n = sections.length;
+        final normal = h / n;
+        final heights = List<double>.filled(n, normal);
+        var shift = 0.0;
+        final f = _focused;
+        if (inset > 0 && f != null && f < n) {
+          // The day being typed in keeps its full size; the others shrink to
+          // make room above the keyboard, down to a header strip. If that is
+          // still not enough, the page slides up so the day stays visible
+          // and the rest goes behind the keyboard.
+          final visible = h + _pad - math.max(0.0, inset - _gapBelow);
+          final other =
+              ((visible - normal) / (n - 1)).clamp(_compact, normal);
+          for (var i = 0; i < n; i++) {
+            if (i != f) heights[i] = other;
+          }
+          final bottom = other * f + normal;
+          shift = math.max(0.0, bottom - visible);
+        }
+        return ClipRect(
+          child: Transform.translate(
+            offset: Offset(0, -shift),
+            child: OverflowBox(
+              alignment: Alignment.topCenter,
+              minHeight: 0,
+              maxHeight: double.infinity,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < n; i++)
+                    SizedBox(
+                      key: ValueKey(sections[i].storageKey),
+                      height: heights[i],
+                      child: Focus(
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        onFocusChange: (has) {
+                          if (!mounted) return;
+                          if (has) {
+                            setState(() => _focused = i);
+                          } else if (_focused == i) {
+                            setState(() => _focused = null);
+                          }
+                        },
+                        child: ClipRect(
+                          child: _SectionView(
+                              section: sections[i], notes: widget.notes),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }),
     );
   }
 }
@@ -678,12 +815,16 @@ class _SectionView extends StatelessWidget {
     final color = section.isWeekend ? _mutedColor : _inkColor;
     final tint =
         section.color == null ? null : Palette.day(Color(section.color!));
-    return Container(
+    return Stack(children: [
+      Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+      child: Container(
       decoration: BoxDecoration(
         color: tint?.withValues(alpha: 0.3),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Column(
+      child: Stack(children: [
+      Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         InkWell(
@@ -743,7 +884,8 @@ class _SectionView extends StatelessWidget {
             final lines = shown.length + (more > 0 && maxLines > 0 ? 1 : 0);
             return CustomPaint(
               painter: const _RulesPainter(),
-              child: Column(
+              child: Stack(children: [
+                Positioned.fill(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (final e in shown) _EventLine(event: e),
@@ -757,7 +899,9 @@ class _SectionView extends StatelessWidget {
                       canInvite: section.canInvite,
                     ),
                   Expanded(
-                    child: TextField(
+                    child: ListenableBuilder(
+                      listenable: InkSettings.instance,
+                      builder: (context, _) => TextField(
                       // New key per section so text doesn't leak across weeks.
                       key: ValueKey('${section.storageKey}/$lines'),
                       controller: TextEditingController(
@@ -765,6 +909,9 @@ class _SectionView extends StatelessWidget {
                       onChanged: (v) => notes[section.storageKey] = v,
                       maxLines: null,
                       expands: true,
+                      // The system's own handwriting-to-text would compete
+                      // with the ink layer.
+                      stylusHandwritingEnabled: !InkSettings.instance.penOn,
                       cursorColor: _accentColor,
                       style: TextStyle(
                         fontSize: 16,
@@ -780,16 +927,23 @@ class _SectionView extends StatelessWidget {
                         border: InputBorder.none,
                         contentPadding: EdgeInsets.zero,
                       ),
-                    ),
+                    )),
                   ),
                 ],
-              ),
+                )),
+              ]),
             );
           }),
         ),
       ],
       ),
-    );
+      ]),
+      ),
+      ),
+      // Handwriting covers the section and a margin around it, so a stroke
+      // starting just beside the date still lands on the page.
+      Positioned.fill(child: _SectionInk(storageKey: section.storageKey)),
+      ]);
   }
 }
 
@@ -1058,6 +1212,186 @@ class _MonthNotes extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Pen colours, eraser, undo and the show/hide switch for the ink layer;
+/// only present while the pen is armed.
+class _InkToolbar extends StatelessWidget {
+  const _InkToolbar();
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = InkSettings.instance;
+    return ListenableBuilder(
+      listenable: ink,
+      builder: (context, _) {
+        if (!ink.penOn) return const SizedBox(width: double.infinity);
+        Widget tool(IconData icon, String tip, bool on, VoidCallback? tap) =>
+            IconButton(
+              tooltip: tip,
+              visualDensity: VisualDensity.compact,
+              onPressed: tap,
+              icon: Icon(icon,
+                  size: 20, color: on ? _inkColor : _mutedColor),
+              style: on
+                  ? IconButton.styleFrom(backgroundColor: Palette.selected)
+                  : null,
+            );
+        return Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              for (var i = 0; i < InkPalette.count; i++)
+                InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => ink.setColor(i),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Container(
+                      width: 18,
+                      height: 18,
+                      decoration: BoxDecoration(
+                        color: InkPalette.resolve(i),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                            color: !ink.erasing && ink.color == i
+                                ? _mutedColor
+                                : Colors.transparent,
+                            width: 2),
+                      ),
+                    ),
+                  ),
+                ),
+              Builder(builder: (context) {
+                final custom = InkPalette.isCustom(ink.color);
+                final selected = custom && !ink.erasing;
+                return InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () async {
+                    final c = await pickColorOnWheel(
+                        context, InkPalette.resolve(ink.color));
+                    if (c != null) ink.setColor(InkPalette.fromColor(c));
+                  },
+                  child: Tooltip(
+                    message: 'Color wheel',
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Container(
+                        width: 18,
+                        height: 18,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: custom ? InkPalette.resolve(ink.color) : null,
+                          gradient: custom
+                              ? null
+                              : const SweepGradient(colors: [
+                                  Color(0xFFFF0000),
+                                  Color(0xFFFFFF00),
+                                  Color(0xFF00FF00),
+                                  Color(0xFF00FFFF),
+                                  Color(0xFF0000FF),
+                                  Color(0xFFFF00FF),
+                                  Color(0xFFFF0000),
+                                ]),
+                          border: Border.all(
+                              color: selected
+                                  ? _mutedColor
+                                  : Colors.transparent,
+                              width: 2),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+              PopupMenuButton<InkTool>(
+                tooltip: 'Pen type',
+                initialValue: ink.tool,
+                onSelected: ink.setTool,
+                itemBuilder: (context) => [
+                  for (final t in InkTool.values)
+                    PopupMenuItem(
+                      value: t,
+                      child: Row(children: [
+                        Icon(_toolIcon(t), size: 20, color: _inkColor),
+                        const SizedBox(width: 12),
+                        Text(InkSettings.nameOf(t)),
+                      ]),
+                    ),
+                ],
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: !ink.erasing && !ink.lassoing
+                        ? Palette.selected
+                        : null,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(_toolIcon(ink.tool), size: 20, color: _inkColor),
+                    Icon(Icons.arrow_drop_down, size: 18, color: _mutedColor),
+                  ]),
+                ),
+              ),
+              tool(Icons.highlight_alt, 'Select and move', ink.lassoing,
+                  () => ink.setLassoing(!ink.lassoing)),
+              tool(Icons.auto_fix_normal_outlined, 'Eraser', ink.erasing,
+                  () => ink.setErasing(!ink.erasing)),
+              ValueListenableBuilder<int>(
+                valueListenable: InkBook.instance.undoDepth,
+                builder: (context, n, _) => tool(Icons.undo, 'Undo', false,
+                    n > 0 ? InkBook.instance.undo : null),
+              ),
+              tool(Icons.visibility_off_outlined, 'Hide handwriting', false,
+                  () => ink.setVisible(false)),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+IconData _toolIcon(InkTool t) => switch (t) {
+      InkTool.pen => Icons.edit_outlined,
+      InkTool.pencil => Icons.draw_outlined,
+      InkTool.fountain => Icons.history_edu_outlined,
+      InkTool.marker => Icons.brush_outlined,
+      InkTool.highlighter => Icons.border_color_outlined,
+    };
+
+/// The handwriting layer of one section, above its text.
+class _SectionInk extends StatelessWidget {
+  const _SectionInk({required this.storageKey});
+
+  final String storageKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final book = InkBook.instance, ink = InkSettings.instance;
+    return ListenableBuilder(
+      listenable: Listenable.merge([ink, book.revisionOf(storageKey)]),
+      builder: (context, _) {
+        if (!ink.visible) return const SizedBox.shrink();
+        return InkCanvas(
+          strokes: book.strokesOf(storageKey),
+          resolveColor: InkPalette.resolve,
+          enabled: ink.penOn,
+          erasing: ink.erasing,
+          lassoing: ink.lassoing,
+          tool: ink.tool,
+          color: ink.color,
+          width: ink.width,
+          fingerDraws: ink.fingerDraws,
+          onStroke: (s) => book.add(storageKey, s),
+          onErase: (hit) => book.erase(storageKey, hit),
+          onReplace: (old, moved) => book.replace(storageKey, old, moved),
+        );
+      },
     );
   }
 }

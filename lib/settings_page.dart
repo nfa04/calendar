@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 
 import 'calendar/calendar_service.dart';
 import 'font_settings.dart';
+import 'ink_book.dart';
 import 'theme_settings.dart';
 
 /// Lets the user choose which device calendars appear in the planner.
@@ -80,6 +81,7 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         children: [
           const _ThemeSection(),
+          const _InkSection(),
           const _FontSection(),
           ..._body(),
         ],
@@ -270,6 +272,38 @@ class _ThemeSection extends StatelessWidget {
                   size: 20),
               onTap: () => settings.select(mode),
             ),
+          const Divider(height: 32),
+        ],
+      ),
+    );
+  }
+}
+
+class _InkSection extends StatelessWidget {
+  const _InkSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = InkSettings.instance;
+    return ListenableBuilder(
+      listenable: ink,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 16, 24, 8),
+            child: Text('HANDWRITING',
+                style: TextStyle(
+                    fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: const Text('Draw with finger'),
+            subtitle: const Text(
+                'Off: only a pen draws, fingers scroll and type.'),
+            value: ink.fingerDraws,
+            onChanged: ink.setFingerDraws,
+          ),
           const Divider(height: 32),
         ],
       ),

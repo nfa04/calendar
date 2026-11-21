@@ -20,7 +20,8 @@ CalendarProvider createDefaultProvider() {
 class CalendarService {
   CalendarService(this._provider);
 
-  static final CalendarService instance = CalendarService(createDefaultProvider());
+  // Not final so tests can swap in a fake backend.
+  static CalendarService instance = CalendarService(createDefaultProvider());
 
   final CalendarProvider _provider;
 
