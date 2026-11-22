@@ -67,6 +67,14 @@ class InkStroke {
   /// Round caps are [caps].
   Path get ribbon => _ribbon ??= _build();
 
+  /// The smoothed centre line and the half-width of the stroke at each of
+  /// its points, for drawing the stroke somewhere other than a [Canvas]
+  /// (a PDF, say). Pencil's grainy edges are not part of it.
+  (List<Offset>, List<double>) get skeleton {
+    ribbon;
+    return (_smooth!, _smoothHalf!);
+  }
+
   /// Circle centres and radii that round off the two ends.
   List<(Offset, double)> get caps {
     ribbon;

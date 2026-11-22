@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title>Install the app</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-page="install">
+<div class="balloons" aria-hidden="true"><svg class="balloon" style="left:-6px;top:14vh;width:46px;animation-delay:0s" viewBox="0 0 40 80" aria-hidden="true"><path d="M20 0C8 0 2 10 2 21c0 12 10 22 18 24 8-2 18-12 18-24C38 10 32 0 20 0z" style="fill:color-mix(in srgb,var(--blush) 90%,var(--paper))"/><path d="M20 45l-3 5h6z" style="fill:var(--muted);stroke:none"/><path d="M20 50c-6 8 6 14 0 30" fill="none" stroke="var(--muted)" stroke-width="1"/><path d="M10 12c1-4 4-6 7-6" fill="none" stroke="#fff" stroke-opacity=".7" stroke-linecap="round" stroke-width="2.5"/></svg><svg class="balloon" style="left:calc(100% - 34px);top:10vh;width:40px;animation-delay:-1.5s" viewBox="0 0 40 80" aria-hidden="true"><path d="M20 0C8 0 2 10 2 21c0 12 10 22 18 24 8-2 18-12 18-24C38 10 32 0 20 0z" style="fill:color-mix(in srgb,var(--sky) 90%,var(--paper))"/><path d="M20 45l-3 5h6z" style="fill:var(--muted);stroke:none"/><path d="M20 50c-6 8 6 14 0 30" fill="none" stroke="var(--muted)" stroke-width="1"/><path d="M10 12c1-4 4-6 7-6" fill="none" stroke="#fff" stroke-opacity=".7" stroke-linecap="round" stroke-width="2.5"/></svg><svg class="balloon" style="left:calc(100% - 40px);top:44vh;width:34px;animation-delay:-3s" viewBox="0 0 40 80" aria-hidden="true"><path d="M20 0C8 0 2 10 2 21c0 12 10 22 18 24 8-2 18-12 18-24C38 10 32 0 20 0z" style="fill:color-mix(in srgb,var(--butter) 90%,var(--paper))"/><path d="M20 45l-3 5h6z" style="fill:var(--muted);stroke:none"/><path d="M20 50c-6 8 6 14 0 30" fill="none" stroke="var(--muted)" stroke-width="1"/><path d="M10 12c1-4 4-6 7-6" fill="none" stroke="#fff" stroke-opacity=".7" stroke-linecap="round" stroke-width="2.5"/></svg><svg class="balloon" style="left:-4px;top:52vh;width:34px;animation-delay:-2s" viewBox="0 0 40 80" aria-hidden="true"><path d="M20 0C8 0 2 10 2 21c0 12 10 22 18 24 8-2 18-12 18-24C38 10 32 0 20 0z" style="fill:color-mix(in srgb,var(--mint) 90%,var(--paper))"/><path d="M20 45l-3 5h6z" style="fill:var(--muted);stroke:none"/><path d="M20 50c-6 8 6 14 0 30" fill="none" stroke="var(--muted)" stroke-width="1"/><path d="M10 12c1-4 4-6 7-6" fill="none" stroke="#fff" stroke-opacity=".7" stroke-linecap="round" stroke-width="2.5"/></svg></div>
+<div class="app">
+  <header class="bar"><a class="textbtn back" data-href="index.html" href="index.html">← Back</a></header>
+  <main>
+    <h1>Keep it with you</h1>
+    <p class="quip">Pick your device and follow the steps.</p>
+    <div class="chips" role="tablist"><button class="chip" role="tab" data-tab="ios">iPad / iPhone</button><button class="chip" role="tab" data-tab="android">Android</button><button class="chip" role="tab" data-tab="mac">Mac</button><button class="chip" role="tab" data-tab="windows">Windows</button><button class="chip" role="tab" data-tab="linux">Linux</button></div>
+    <section class="panel" id="p-ios" hidden>
+      <ol class="steps"><li><i>1</i>Open <a data-live href="live/">the app</a> in <b>Safari</b>, not inside Messages or another app.</li><li><i>2</i>Tap the <b>Share</b> button, the square with an arrow.</li><li><i>3</i>Scroll down and tap <b>Add to Home Screen</b>.</li><li><i>4</i>Tap <b>Add</b>. The icon is on your home screen now.</li></ol>
+      <a class="btn primary" data-live href="live/">Open the app</a><p class="muted">From now on, open it from the home screen icon. Your notes live on the device, and an installed app keeps them safer than a Safari tab.</p>
+    </section><section class="panel" id="p-android" hidden>
+      <ol class="steps"><li><i>1</i>Download the app file below.</li><li><i>2</i>Open it. If Android asks, allow installing from this source.</li><li><i>3</i>Tap <b>Install</b>.</li></ol>
+      <a class="btn primary" data-asset="CalendarMasha-android-universal.apk" href="#">Download for Android</a><p class="muted">Or open <a data-live href="live/">the app</a> in Chrome and choose <b>Install app</b> from the menu.</p>
+    </section><section class="panel" id="p-mac" hidden>
+      <ol class="steps"><li><i>1</i>Download the zip and open it.</li><li><i>2</i>Drag the app into <b>Applications</b>.</li><li><i>3</i>The first time, right-click the app, choose <b>Open</b> and confirm. macOS asks because the app isn't from the App Store.</li></ol>
+      <a class="btn primary" data-asset="CalendarMasha-macos.zip" href="#">Download for Mac</a>
+    </section><section class="panel" id="p-windows" hidden>
+      <ol class="steps"><li><i>1</i>Download the installer and run it.</li><li><i>2</i>If Windows says it protected your PC, click <b>More info</b>, then <b>Run anyway</b>.</li></ol>
+      <a class="btn primary" data-asset="CalendarMasha-windows-x64-setup.exe" href="#">Download for Windows</a>
+    </section><section class="panel" id="p-linux" hidden>
+      <ol class="steps"><li><i>1</i>Download the Flatpak and open it with your software centre, or run <code>flatpak install CalendarMasha-linux-x86_64.flatpak</code></li></ol>
+      <a class="btn primary" data-asset="CalendarMasha-linux-x86_64.flatpak" href="#">Download Flatpak</a><a class="btn" data-asset="CalendarMasha-linux-x64.tar.gz" href="#">Plain archive</a>
+    </section>
+  </main>
+</div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

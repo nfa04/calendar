@@ -1,0 +1,96 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show Color;
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// The colour of the notebook's paper (in light mode; dark mode keeps its
+/// own dark paper).
+enum PaperTone {
+  white('White', Color(0xFFFFFFFF)),
+  cream('Cream', Color(0xFFFBF6E8)),
+  sand('Sand', Color(0xFFF3EADA));
+
+  const PaperTone(this.label, this.color);
+  final String label;
+  final Color color;
+}
+
+/// How a week's or month's picture is shown.
+enum ThemeStyle {
+  strip('Header strip'),
+  watermark('Watermark');
+
+  const ThemeStyle(this.label);
+  final String label;
+}
+
+/// The look and feel of the notebook that people may want to switch off:
+/// the page-turn animation, paper texture, sounds and vibration.
+class EffectsSettings extends ChangeNotifier {
+  EffectsSettings._();
+  static final EffectsSettings instance = EffectsSettings._();
+
+  bool _pageTurn = true, _texture = true;
+  bool _sounds = false, _haptics = true, _writing = false;
+  PaperTone _tone = PaperTone.white;
+  ThemeStyle _themeStyle = ThemeStyle.strip;
+
+  /// Whether paging through weeks, months and years curls the page.
+  bool get pageTurn => _pageTurn;
+
+  /// Grain on the paper, stacked page edges.
+  bool get paperTexture => _texture;
+
+  /// Paper rustle when turning a page.
+  bool get sounds => _sounds;
+
+  /// A pencil scratching as you write. Off unless asked for: it is a
+  /// synthesised sound and not to everyone's taste.
+  bool get writingSound => _writing;
+
+  /// A light tap in the hand when a page turns.
+  bool get haptics => _haptics;
+
+  PaperTone get tone => _tone;
+
+  /// Whether a week's or month's picture is a strip on top or a faint
+  /// watermark behind the page.
+  ThemeStyle get themeStyle => _themeStyle;
+
+  Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    _pageTurn = p.getBool('effect_page_turn') ?? true;
+    _texture = p.getBool('effect_texture') ?? true;
+    _sounds = p.getBool('effect_sounds') ?? false;
+    _haptics = p.getBool('effect_haptics') ?? true;
+    _writing = p.getBool('effect_writing_sound') ?? false;
+    _tone = PaperTone.values.firstWhere((t) => t.name == p.getString('paper_tone'),
+        orElse: () => PaperTone.white);
+    _themeStyle = ThemeStyle.values.firstWhere(
+        (t) => t.name == p.getString('theme_style'),
+        orElse: () => ThemeStyle.strip);
+  }
+
+  Future<void> _set(String key, bool v, void Function() apply) async {
+    apply();
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setBool(key, v);
+  }
+
+  Future<void> setPageTurn(bool v) => _set('effect_page_turn', v, () => _pageTurn = v);
+  Future<void> setPaperTexture(bool v) => _set('effect_texture', v, () => _texture = v);
+  Future<void> setSounds(bool v) => _set('effect_sounds', v, () => _sounds = v);
+  Future<void> setWritingSound(bool v) => _set('effect_writing_sound', v, () => _writing = v);
+  Future<void> setHaptics(bool v) => _set('effect_haptics', v, () => _haptics = v);
+
+  Future<void> setTone(PaperTone t) async {
+    _tone = t;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setString('paper_tone', t.name);
+  }
+
+  Future<void> setThemeStyle(ThemeStyle t) async {
+    _themeStyle = t;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setString('theme_style', t.name);
+  }
+}

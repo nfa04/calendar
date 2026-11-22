@@ -7,6 +7,7 @@ typedef CreateEvent = Future<void> Function({
   required DateTime end,
   required bool isAllDay,
   required List<Attendee> attendees,
+  String? calendarId,
 });
 
 String _hm(TimeOfDay t) =>
@@ -37,10 +38,13 @@ class _EventComposerState extends State<_EventComposer> {
   TimeOfDay? _start, _end; // both null = all day
   List<Attendee> _people = [];
   bool _saving = false;
+  List<CalendarInfo> _calendars = const [];
+  String? _calendarId;
 
   @override
   void initState() {
     super.initState();
+    _loadCalendars();
     _title.addListener(() => setState(() {}));
     _focus.addListener(() => setState(() {}));
   }
@@ -52,19 +56,42 @@ class _EventComposerState extends State<_EventComposer> {
     super.dispose();
   }
 
+  Future<void> _loadCalendars() async {
+    try {
+      final service = CalendarService.instance;
+      final all = await service.listCalendars();
+      final saved = await service.defaultCalendarId();
+      if (!mounted) return;
+      final writable = all.where((c) => !c.readOnly).toList();
+      setState(() {
+        _calendars = writable;
+        _calendarId = writable.any((c) => c.id == saved) ? saved : null;
+      });
+    } catch (_) {
+      // No calendars to choose from; the backend's default is used.
+    }
+  }
+
+  CalendarInfo? get _chosen {
+    for (final c in _calendars) {
+      if (c.id == _calendarId) return c;
+    }
+    return null;
+  }
+
   bool get _canSave => _title.text.trim().isNotEmpty && !_saving;
 
   Future<void> _pickTimes() async {
     final start = await showTimePicker(
       context: context,
       initialTime: _start ?? const TimeOfDay(hour: 9, minute: 0),
-      helpText: 'START TIME',
+      helpText: tr('START TIME'),
     );
     if (start == null || !mounted) return;
     final end = await showTimePicker(
       context: context,
       initialTime: _end ?? TimeOfDay(hour: (start.hour + 1) % 24, minute: start.minute),
-      helpText: 'END TIME',
+      helpText: tr('END TIME'),
     );
     if (end == null || !mounted) return;
     setState(() {
@@ -101,6 +128,7 @@ class _EventComposerState extends State<_EventComposer> {
         end: end,
         isAllDay: allDay,
         attendees: _people,
+        calendarId: _calendarId,
       );
       if (!mounted) return;
       setState(() {
@@ -111,7 +139,7 @@ class _EventComposerState extends State<_EventComposer> {
     } catch (err) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Could not add event: $err')));
+            .showSnackBar(SnackBar(content: Text(tr('Could not add event: {error}', {'error': err}))));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -132,7 +160,7 @@ class _EventComposerState extends State<_EventComposer> {
             child: SizedBox(
               width: 92,
               child: Text(
-                timed ? '${_hm(_start!)}–${_hm(_end!)}' : (active ? 'All day' : '+ time'),
+                timed ? '${_hm(_start!)}–${_hm(_end!)}' : (active ? tr('All day') : tr('+ time')),
                 style: TextStyle(
                     fontSize: 12,
                     color: timed ? _inkColor : _mutedColor,
@@ -153,7 +181,7 @@ class _EventComposerState extends State<_EventComposer> {
               decoration: InputDecoration(
                 isCollapsed: true,
                 border: InputBorder.none,
-                hintText: 'New event…',
+                hintText: tr('New event…'),
                 hintStyle: TextStyle(fontSize: 14, color: _mutedColor),
               ),
             ),
@@ -161,12 +189,41 @@ class _EventComposerState extends State<_EventComposer> {
           // On desktop/web a click outside the field unfocuses it, which would
           // hide these buttons before the click lands. TextFieldTapRegion
           // makes clicks on them count as "inside" the field.
+          if (_calendars.length > 1 && active)
+            TextFieldTapRegion(
+              child: PopupMenuButton<String>(
+                tooltip: tr('Calendar: {name}', {'name': _chosen?.name ?? tr('default')}),
+                padding: EdgeInsets.zero,
+                color: _paperColor,
+                onSelected: (id) {
+                  setState(() => _calendarId = id);
+                  CalendarService.instance.setDefaultCalendarId(id);
+                },
+                itemBuilder: (_) => [
+                  for (final c in _calendars)
+                    CheckedPopupMenuItem<String>(
+                      value: c.id,
+                      checked: c.id == _calendarId,
+                      child: Text(
+                          c.accountName == null ? c.name : '${c.name} · ${c.accountName}',
+                          style: TextStyle(color: _inkColor)),
+                    ),
+                ],
+                child: SizedBox(
+                  width: 30,
+                  height: _lineHeight,
+                  child: Icon(Icons.event_note_outlined,
+                      size: 18,
+                      color: _chosen == null ? _mutedColor : _inkColor),
+                ),
+              ),
+            ),
           if (widget.canInvite && active)
             TextFieldTapRegion(
               child: _MiniButton(
                 icon: Icons.person_add_alt_outlined,
                 badge: _people.length,
-                tooltip: 'People',
+                tooltip: tr('People'),
                 onTap: _pickPeople,
               ),
             ),
@@ -174,7 +231,7 @@ class _EventComposerState extends State<_EventComposer> {
             TextFieldTapRegion(
               child: _MiniButton(
                   icon: Icons.check,
-                  tooltip: 'Add event',
+                  tooltip: tr('Add event'),
                   onTap: _canSave ? _submit : null),
             ),
         ],
@@ -324,7 +381,7 @@ class _PeopleSheetState extends State<_PeopleSheet> {
       final email = (m?.group(2) ?? text).trim();
       final name = m?.group(1)?.trim();
       if (!_emailRe.hasMatch(email)) {
-        setState(() => _error = 'Enter an email address');
+        setState(() => _error = tr('Enter an email address'));
         return;
       }
       a = Attendee(email: email, name: name == null || name.isEmpty ? null : name);
@@ -369,7 +426,7 @@ class _PeopleSheetState extends State<_PeopleSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('People', style: TextStyle(fontSize: 16, color: _inkColor)),
+            Text(tr('People'), style: TextStyle(fontSize: 16, color: _inkColor)),
             const SizedBox(height: 12),
             TextField(
               controller: _input,
@@ -377,7 +434,7 @@ class _PeopleSheetState extends State<_PeopleSheet> {
               keyboardType: TextInputType.emailAddress,
               onSubmitted: (_) => _add(),
               decoration: InputDecoration(
-                hintText: 'Search contacts or enter an email',
+                hintText: tr('Search contacts or enter an email'),
                 errorText: _error,
                 isDense: true,
                 suffixIcon:
@@ -401,7 +458,7 @@ class _PeopleSheetState extends State<_PeopleSheet> {
             ],
             if (suggestions.isNotEmpty) ...[
               const SizedBox(height: 12),
-              Text(searching ? 'CONTACTS' : 'RECENT',
+              Text(searching ? tr('CONTACTS') : tr('RECENT'),
                   style: TextStyle(
                       fontSize: 11, letterSpacing: 1.2, color: _mutedColor)),
               if (searching)
@@ -427,13 +484,13 @@ class _PeopleSheetState extends State<_PeopleSheet> {
                 ),
             ] else if (_contactsDenied && !searching) ...[
               const SizedBox(height: 12),
-              Text('Allow contacts access in system settings to search your contacts.',
+              Text(tr('Allow contacts access in system settings to search your contacts.'),
                   style: TextStyle(fontSize: 12, color: _mutedColor)),
             ],
             const SizedBox(height: 12),
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton(onPressed: _done, child: const Text('Done')),
+              child: TextButton(onPressed: _done, child: Text(tr('Done'))),
             ),
           ],
         ),
@@ -526,8 +583,7 @@ class _EditEventSheetState extends State<_EditEventSheet> {
   }
 
   static String _date(DateTime d) =>
-      '${_dayNames[d.weekday - 1].substring(0, 3)} ${d.day} '
-      '${_monthNames[d.month - 1].substring(0, 3)} ${d.year}';
+      '${shortDay(d.weekday)} ${d.day} ${shortMonth(d.month)} ${d.year}';
 
   Future<void> _pickDate(bool start) async {
     final cur = start ? _start : _end;
@@ -624,27 +680,27 @@ class _EditEventSheetState extends State<_EditEventSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Edit event',
+              Text(tr('Edit event'),
                   style: TextStyle(fontSize: 16, color: _inkColor)),
               const SizedBox(height: 12),
               TextField(
                 controller: _title,
                 decoration:
-                    const InputDecoration(hintText: 'Title', isDense: true),
+                    InputDecoration(hintText: tr('Title'), isDense: true),
                 onSubmitted: (_) => _save(),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('All day'),
+                title: Text(tr('All day')),
                 value: _allDay,
                 onChanged: (v) => setState(() => _allDay = v),
               ),
-              _row('Starts', _start, true),
-              _row('Ends', _end, false),
+              _row(tr('Starts'), _start, true),
+              _row(tr('Ends'), _end, false),
               TextField(
                 controller: _location,
-                decoration: const InputDecoration(
-                    hintText: 'Location',
+                decoration: InputDecoration(
+                    hintText: tr('Location'),
                     isDense: true,
                     prefixIcon: Icon(Icons.place_outlined, size: 18)),
               ),
@@ -653,8 +709,8 @@ class _EditEventSheetState extends State<_EditEventSheet> {
                 controller: _notes,
                 minLines: 1,
                 maxLines: 4,
-                decoration: const InputDecoration(
-                    hintText: 'Notes',
+                decoration: InputDecoration(
+                    hintText: tr('Notes'),
                     isDense: true,
                     prefixIcon: Icon(Icons.notes, size: 18)),
               ),
@@ -671,13 +727,13 @@ class _EditEventSheetState extends State<_EditEventSheet> {
                             onDeleted: () => setState(() => _people.remove(p)),
                           ),
                         if (_people.isEmpty)
-                          Text('No guests',
+                          Text(tr('No guests'),
                               style:
                                   TextStyle(fontSize: 12, color: _mutedColor)),
                       ]),
                     ),
                     IconButton(
-                        tooltip: 'Guests',
+                        tooltip: tr('Guests'),
                         icon: const Icon(Icons.person_add_alt_outlined),
                         onPressed: _pickPeople),
                   ]),
@@ -690,21 +746,21 @@ class _EditEventSheetState extends State<_EditEventSheet> {
                         foregroundColor: Theme.of(context).colorScheme.error),
                     onPressed: () =>
                         Navigator.pop(context, const _EventEdit.delete()),
-                    child: const Text('Really delete'),
+                    child: Text(tr('Really delete')),
                   ),
                   TextButton(
                       onPressed: () => setState(() => _confirmDelete = false),
-                      child: const Text('Keep')),
+                      child: Text(tr('Keep'))),
                 ] else
                   TextButton(
                     onPressed: () => setState(() => _confirmDelete = true),
-                    child: const Text('Delete'),
+                    child: Text(tr('Delete')),
                   ),
                 const Spacer(),
                 TextButton(
                     onPressed: () => Navigator.pop(context),
-                    child: const Text('Cancel')),
-                TextButton(onPressed: _save, child: const Text('Save')),
+                    child: Text(tr('Cancel'))),
+                TextButton(onPressed: _save, child: Text(tr('Save'))),
               ]),
             ],
           ),
@@ -732,7 +788,7 @@ Future<Object?> _dayEventsSheet(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-                '${_dayNames[date.weekday - 1]}, ${_monthNames[date.month - 1]} ${date.day}',
+                '${dayNames[date.weekday - 1]}, ${monthDay(date)}',
                 style: TextStyle(fontSize: 16, color: _inkColor)),
             const SizedBox(height: 8),
             Flexible(
@@ -744,10 +800,10 @@ Future<Object?> _dayEventsSheet(
                     leading: SizedBox(
                       width: 48,
                       child: Text(
-                          e.isAllDay ? 'All day' : _hm(TimeOfDay.fromDateTime(e.start)),
+                          e.isAllDay ? tr('All day') : _hm(TimeOfDay.fromDateTime(e.start)),
                           style: TextStyle(fontSize: 12, color: _mutedColor)),
                     ),
-                    title: Text(e.title.isEmpty ? '(No title)' : e.title),
+                    title: Text(e.title.isEmpty ? tr('(No title)') : e.title),
                     trailing: const Icon(Icons.edit_outlined, size: 16),
                     onTap: () => Navigator.pop(ctx, e),
                   ),
@@ -757,7 +813,7 @@ Future<Object?> _dayEventsSheet(
               alignment: Alignment.centerRight,
               child: TextButton(
                   onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('Open week')),
+                  child: Text(tr('Open week'))),
             ),
           ],
         ),

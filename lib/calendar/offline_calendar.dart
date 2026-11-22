@@ -1,0 +1,607 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../l10n.dart';
+import '../storage/planner_store.dart';
+import 'calendar_provider.dart';
+import 'models.dart';
+
+/// What all the offline calendars share: the database, and news for the
+/// screens.
+class CalendarOutbox {
+  CalendarOutbox._();
+  static final CalendarOutbox instance = CalendarOutbox._();
+
+  /// Null until start-up has opened the database; until then (and in tests
+  /// that don't set it) nothing is saved, only queued in memory.
+  PlannerStore? store;
+
+  void attach(PlannerStore s) => store = s;
+
+  /// Changes made without a connection that are still waiting to be sent.
+  final queued = ValueNotifier<int>(0);
+
+  /// Bumped when waiting changes reached the server (or were refused), so the
+  /// screens show the calendar's real state.
+  final sent = ValueNotifier<int>(0);
+
+  final _failures = <String>[];
+
+  /// Changes the server refused when they were finally sent, as messages;
+  /// each is returned once.
+  List<String> takeFailures() {
+    final out = [..._failures];
+    _failures.clear();
+    return out;
+  }
+}
+
+/// Gives an online calendar (Google, CalDAV) a memory: the events it showed
+/// last are kept on the device, and changes made without a connection wait
+/// in an outbox until it is back, instead of failing.
+///
+/// Events created while offline get an id starting with [pendingPrefix];
+/// editing or deleting one changes the waiting entry instead.
+class OfflineCalendar implements CalendarProvider {
+  OfflineCalendar(
+    this.inner, {
+    required this.source,
+    required this.idPrefix,
+    required this.account,
+    this.retryEvery = const Duration(minutes: 1),
+  });
+
+  static const pendingPrefix = 'pending:';
+  static bool isPendingId(String id) => id.startsWith(pendingPrefix);
+
+  final CalendarProvider inner;
+
+  /// The kind of account, as stored ('google', 'caldav').
+  final String source;
+
+  /// What the inner provider's calendar ids start with.
+  final String idPrefix;
+
+  /// Who is signed in, or null. When it changes, what was saved for the
+  /// previous account is thrown away.
+  final String? Function() account;
+
+  /// How often waiting changes are retried while there are some.
+  final Duration retryEvery;
+
+  /// Why the server failed on the last read, when saved events were shown in
+  /// its place. Null when the read worked or the device was simply offline.
+  String? warning;
+
+  PlannerStore? get _store => CalendarOutbox.instance.store;
+  List<_Op>? _ops;
+  var _memSeq = 0;
+  final _resolved = <String, String>{}; // pending id -> the server's id
+  Future<void> _lock = Future.value();
+  Timer? _retry;
+
+  /// Runs [f] after everything queued before it, so changes stay in order.
+  Future<T> _locked<T>(Future<T> Function() f) {
+    final r = _lock.then((_) => f());
+    _lock = r.then((_) {}, onError: (_) {});
+    return r;
+  }
+
+  // --- CalendarProvider: passed through ----------------------------------------
+
+  @override
+  bool get isAvailable => inner.isAvailable;
+  @override
+  bool get canWriteAttendees => inner.canWriteAttendees;
+  @override
+  Future<bool> hasAccess() => inner.hasAccess();
+  @override
+  Future<bool> requestAccess() => inner.requestAccess();
+
+  // --- Reading ---------------------------------------------------------------
+
+  String get _calendarsKey => 'calendar_cache_list_$source';
+
+  @override
+  Future<List<CalendarInfo>> listCalendars() async {
+    await _locked(_queue); // checks the account
+    final p = await SharedPreferences.getInstance();
+    try {
+      final list = await inner.listCalendars();
+      await p.setString(
+          _calendarsKey, jsonEncode([for (final c in list) _calendarToJson(c)]));
+      return list;
+    } on CalendarException catch (e) {
+      final saved = p.getString(_calendarsKey);
+      if (saved == null) rethrow;
+      if (!e.offline) warning = e.message;
+      return [
+        for (final m in jsonDecode(saved) as List)
+          _calendarFromJson(m as Map<String, dynamic>),
+      ];
+    }
+  }
+
+  @override
+  Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
+    warning = null;
+    // Send what is waiting first, so the server's answer already has it.
+    if ((await _locked(_queue)).isNotEmpty) await flush();
+    List<CalendarEvent> base;
+    try {
+      base = await inner.listEvents(start, end);
+      await _store?.replaceCachedEvents(source, start, end, [
+        for (final e in base)
+          (
+            e.start.millisecondsSinceEpoch,
+            e.end.millisecondsSinceEpoch,
+            jsonEncode(_eventToJson(e)),
+          ),
+      ]);
+    } on CalendarException catch (e) {
+      final store = _store;
+      if (store == null) rethrow;
+      if (!e.offline) warning = e.message;
+      base = [
+        for (final j in await store.cachedEvents(source, start, end))
+          _eventFromJson(jsonDecode(j) as Map<String, dynamic>),
+      ];
+    }
+    final ops = await _locked(() async => [...await _queue()]);
+    return _overlay(base, ops, start, end);
+  }
+
+  /// [base] as it will look once the waiting changes are sent.
+  static List<CalendarEvent> _overlay(
+      List<CalendarEvent> base, List<_Op> ops, DateTime from, DateTime to) {
+    bool inRange(CalendarEvent e) =>
+        e.start.isBefore(to) && (e.end.isAfter(from) || !e.start.isBefore(from));
+    // Occurrences of a repeating CalDAV event share the id; the start tells
+    // them apart.
+    bool same(CalendarEvent a, CalendarEvent b) => a.id == b.id && a.start == b.start;
+    final out = [...base];
+    for (final op in ops) {
+      switch (op.kind) {
+        case _Kind.create:
+          if (inRange(op.event)) out.add(op.event);
+        case _Kind.update:
+          final i = out.indexWhere((e) => same(e, op.event));
+          final changed = op.edit!.applyTo(i >= 0 ? out.removeAt(i) : op.event);
+          if (inRange(changed)) out.add(changed);
+        case _Kind.delete:
+          out.removeWhere((e) => same(e, op.event));
+      }
+    }
+    return out;
+  }
+
+  // --- Writing ---------------------------------------------------------------
+
+  @override
+  Future<String> createEvent({
+    required String title,
+    required DateTime start,
+    required DateTime end,
+    bool isAllDay = false,
+    String? description,
+    String? location,
+    String? calendarId,
+    List<Attendee> attendees = const [],
+  }) =>
+      _locked(() async {
+        if ((await _queue()).isEmpty) {
+          try {
+            return await inner.createEvent(
+                title: title,
+                start: start,
+                end: end,
+                isAllDay: isAllDay,
+                description: description,
+                location: location,
+                calendarId: calendarId,
+                attendees: attendees);
+          } on CalendarException catch (e) {
+            if (!e.offline) rethrow;
+          }
+        }
+        final event = CalendarEvent(
+          id: '$pendingPrefix$source:${_random()}',
+          // Shown in the calendar it will most likely land in.
+          calendarId: calendarId ?? await _likelyDefault(),
+          title: title,
+          start: start,
+          end: end,
+          isAllDay: isAllDay,
+          description: description,
+          location: location,
+          attendees: attendees,
+        );
+        await _enqueue(_Op(_Kind.create, event, calendarId: calendarId));
+        return event.id;
+      });
+
+  @override
+  Future<void> updateEvent(
+    CalendarEvent event, {
+    String? title,
+    DateTime? start,
+    DateTime? end,
+    bool? isAllDay,
+    String? description,
+    String? location,
+    List<Attendee>? attendees,
+  }) =>
+      _locked(() async {
+        final edit = _Edit(
+            title: title,
+            start: start,
+            end: end,
+            isAllDay: isAllDay,
+            description: description,
+            location: location,
+            attendees: attendees);
+        final ops = await _queue();
+        final create = _waitingCreate(ops, event);
+        if (create != null) {
+          create.event = edit.applyTo(create.event);
+          await _store?.updateOutbox(create.seq, create.toJson());
+          return;
+        }
+        final target = _resolve(event);
+        if (ops.isEmpty) {
+          try {
+            return await inner.updateEvent(target,
+                title: title,
+                start: start,
+                end: end,
+                isAllDay: isAllDay,
+                description: description,
+                location: location,
+                attendees: attendees);
+          } on CalendarException catch (e) {
+            if (!e.offline) rethrow;
+          }
+        }
+        await _enqueue(_Op(_Kind.update, target, edit: edit));
+      });
+
+  @override
+  Future<void> deleteEvent(CalendarEvent event) => _locked(() async {
+        final ops = await _queue();
+        final create = _waitingCreate(ops, event);
+        if (create != null) {
+          // Never sent, so there is nothing to delete on the server.
+          ops.remove(create);
+          await _store?.removeFromOutbox(create.seq);
+          CalendarOutbox.instance.queued.value--;
+          return;
+        }
+        final target = _resolve(event);
+        if (ops.isEmpty) {
+          try {
+            return await inner.deleteEvent(target);
+          } on CalendarException catch (e) {
+            if (!e.offline) rethrow;
+          }
+        }
+        await _enqueue(_Op(_Kind.delete, target));
+      });
+
+  _Op? _waitingCreate(List<_Op> ops, CalendarEvent e) => isPendingId(e.id)
+      ? ops.where((o) => o.kind == _Kind.create && o.event.id == e.id).firstOrNull
+      : null;
+
+  /// An event created offline that has been sent since: the server's id.
+  CalendarEvent _resolve(CalendarEvent e) {
+    if (!isPendingId(e.id)) return e;
+    final real = _resolved[e.id];
+    if (real == null) {
+      throw const CalendarException(
+          'This event was already sent to the calendar. Reload and try again.');
+    }
+    return _copy(e, id: real);
+  }
+
+  /// The calendar the inner provider picks when none is given, as far as the
+  /// saved calendar list tells.
+  Future<String> _likelyDefault() async {
+    final saved = (await SharedPreferences.getInstance()).getString(_calendarsKey);
+    if (saved == null) return idPrefix;
+    final writable = [
+      for (final m in jsonDecode(saved) as List)
+        if ((m as Map)['ro'] != true) m['id'] as String,
+    ];
+    if (writable.isEmpty) return idPrefix;
+    final own = '$idPrefix${account()}';
+    return writable.contains(own) ? own : writable.first;
+  }
+
+  // --- The outbox ------------------------------------------------------------
+
+  /// The waiting changes, loaded on first use. Call inside [_locked].
+  Future<List<_Op>> _queue() async {
+    await _checkAccount();
+    final have = _ops;
+    if (have != null) return have;
+    final store = _store;
+    final ops = _ops = [
+      if (store != null)
+        for (final (seq, json) in await store.loadOutbox(source))
+          ?_Op.fromJson(seq, json),
+    ];
+    CalendarOutbox.instance.queued.value += ops.length;
+    if (ops.isNotEmpty) _startRetry();
+    return ops;
+  }
+
+  String? _knownAccount;
+  var _accountChecked = false;
+
+  Future<void> _checkAccount() async {
+    final now = account();
+    if (_accountChecked && now == _knownAccount) return;
+    final p = await SharedPreferences.getInstance();
+    final key = 'calendar_cache_account_$source';
+    if (p.getString(key) != now) {
+      // Another account (or none): its events and changes are not ours.
+      await _store?.clearCalendarCache(source);
+      await p.remove(_calendarsKey);
+      if (_ops != null) CalendarOutbox.instance.queued.value -= _ops!.length;
+      _ops = null;
+      now == null ? await p.remove(key) : await p.setString(key, now);
+    }
+    _knownAccount = now;
+    _accountChecked = true;
+  }
+
+  Future<void> _enqueue(_Op op) async {
+    final store = _store;
+    op.seq = store == null ? ++_memSeq : await store.addToOutbox(source, op.toJson());
+    (await _queue()).add(op);
+    CalendarOutbox.instance.queued.value++;
+    _startRetry();
+  }
+
+  void _startRetry() => _retry ??= Timer.periodic(retryEvery, (_) => flush());
+
+  /// Sends the waiting changes, oldest first, until the server can't be
+  /// reached. A change the server refuses is dropped and reported.
+  Future<void> flush() => _locked(() async {
+        final ops = await _queue();
+        var changed = false;
+        while (ops.isNotEmpty) {
+          final op = ops.first;
+          try {
+            await _send(op);
+          } on CalendarException catch (e) {
+            if (e.offline) break;
+            _fail(op, e.message);
+          } catch (e) {
+            _fail(op, '$e');
+          }
+          ops.removeAt(0);
+          await _store?.removeFromOutbox(op.seq);
+          CalendarOutbox.instance.queued.value--;
+          changed = true;
+        }
+        if (ops.isEmpty) {
+          _retry?.cancel();
+          _retry = null;
+        }
+        if (changed) CalendarOutbox.instance.sent.value++;
+      });
+
+  Future<void> _send(_Op op) async {
+    final e = op.event;
+    switch (op.kind) {
+      case _Kind.create:
+        _resolved[e.id] = await inner.createEvent(
+            title: e.title,
+            start: e.start,
+            end: e.end,
+            isAllDay: e.isAllDay,
+            description: e.description,
+            location: e.location,
+            calendarId: op.calendarId,
+            attendees: e.attendees);
+      case _Kind.update:
+        final x = op.edit!;
+        await inner.updateEvent(e,
+            title: x.title,
+            start: x.start,
+            end: x.end,
+            isAllDay: x.isAllDay,
+            description: x.description,
+            location: x.location,
+            attendees: x.attendees);
+      case _Kind.delete:
+        await inner.deleteEvent(e);
+    }
+  }
+
+  void _fail(_Op op, String why) {
+    debugPrint('Calendar change dropped: $why');
+    CalendarOutbox.instance._failures.add(tr('Could not send "{title}" to the calendar: {error}',
+        {'title': op.edit?.title ?? op.event.title, 'error': why}));
+  }
+
+  /// Stops retrying (tests).
+  void dispose() {
+    _retry?.cancel();
+    _retry = null;
+  }
+
+  static String _random() {
+    final r = Random.secure();
+    return List.generate(12, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+}
+
+// --- Stored forms ---------------------------------------------------------------
+
+enum _Kind { create, update, delete }
+
+/// The fields an update changes; null leaves a field alone, and an empty
+/// description or location clears it (as in [CalendarProvider.updateEvent]).
+class _Edit {
+  const _Edit({
+    this.title,
+    this.start,
+    this.end,
+    this.isAllDay,
+    this.description,
+    this.location,
+    this.attendees,
+  });
+
+  final String? title, description, location;
+  final DateTime? start, end;
+  final bool? isAllDay;
+  final List<Attendee>? attendees;
+
+  CalendarEvent applyTo(CalendarEvent e) => CalendarEvent(
+        id: e.id,
+        calendarId: e.calendarId,
+        title: title ?? e.title,
+        start: start ?? e.start,
+        end: end ?? e.end,
+        isAllDay: isAllDay ?? e.isAllDay,
+        description: description == null
+            ? e.description
+            : description!.isEmpty
+                ? null
+                : description,
+        location: location == null
+            ? e.location
+            : location!.isEmpty
+                ? null
+                : location,
+        attendees: attendees ?? e.attendees,
+      );
+
+  Map<String, Object?> toJson() => {
+        't': ?title,
+        's': ?start?.toIso8601String(),
+        'e': ?end?.toIso8601String(),
+        'ad': ?isAllDay,
+        'd': ?description,
+        'l': ?location,
+        'p': ?_peopleToJson(attendees),
+      };
+
+  static _Edit fromJson(Map<String, dynamic> m) => _Edit(
+        title: m['t'] as String?,
+        start: m['s'] == null ? null : DateTime.parse(m['s'] as String),
+        end: m['e'] == null ? null : DateTime.parse(m['e'] as String),
+        isAllDay: m['ad'] as bool?,
+        description: m['d'] as String?,
+        location: m['l'] as String?,
+        attendees: m['p'] == null ? null : _peopleFromJson(m['p'] as List),
+      );
+}
+
+class _Op {
+  _Op(this.kind, this.event, {this.calendarId, this.edit});
+
+  int seq = 0;
+  final _Kind kind;
+
+  /// For a create the new event (still editable); otherwise the event the
+  /// change is about, as it was when the change was made.
+  CalendarEvent event;
+
+  /// For a create: the calendar asked for, null for the default one.
+  final String? calendarId;
+  final _Edit? edit;
+
+  String toJson() => jsonEncode({
+        'k': kind.name,
+        'ev': _eventToJson(event),
+        'cal': ?calendarId,
+        if (edit != null) 'x': edit!.toJson(),
+      });
+
+  static _Op? fromJson(int seq, String json) {
+    try {
+      final m = jsonDecode(json) as Map<String, dynamic>;
+      return _Op(
+        _Kind.values.byName(m['k'] as String),
+        _eventFromJson(m['ev'] as Map<String, dynamic>),
+        calendarId: m['cal'] as String?,
+        edit: m['x'] == null ? null : _Edit.fromJson(m['x'] as Map<String, dynamic>),
+      )..seq = seq;
+    } catch (e) {
+      debugPrint('Unreadable calendar change skipped: $e');
+      return null;
+    }
+  }
+}
+
+CalendarEvent _copy(CalendarEvent e, {required String id}) => CalendarEvent(
+      id: id,
+      calendarId: e.calendarId,
+      title: e.title,
+      start: e.start,
+      end: e.end,
+      isAllDay: e.isAllDay,
+      description: e.description,
+      location: e.location,
+      attendees: e.attendees,
+    );
+
+// Local times are written without an offset, so an all-day event stays on
+// its day when the device's time zone changes.
+Map<String, Object?> _eventToJson(CalendarEvent e) => {
+      'id': e.id,
+      'cal': e.calendarId,
+      't': e.title,
+      's': e.start.toIso8601String(),
+      'e': e.end.toIso8601String(),
+      if (e.isAllDay) 'ad': true,
+      'd': ?e.description,
+      'l': ?e.location,
+      if (e.attendees.isNotEmpty) 'p': _peopleToJson(e.attendees),
+    };
+
+CalendarEvent _eventFromJson(Map<String, dynamic> m) => CalendarEvent(
+      id: m['id'] as String,
+      calendarId: m['cal'] as String,
+      title: m['t'] as String,
+      start: DateTime.parse(m['s'] as String),
+      end: DateTime.parse(m['e'] as String),
+      isAllDay: m['ad'] == true,
+      description: m['d'] as String?,
+      location: m['l'] as String?,
+      attendees: m['p'] == null ? const [] : _peopleFromJson(m['p'] as List),
+    );
+
+List<Map<String, String>>? _peopleToJson(List<Attendee>? list) => list == null
+    ? null
+    : [
+        for (final a in list) {'m': a.email, 'n': ?a.name},
+      ];
+
+List<Attendee> _peopleFromJson(List list) => [
+      for (final p in list)
+        Attendee(email: (p as Map)['m'] as String, name: p['n'] as String?),
+    ];
+
+Map<String, Object?> _calendarToJson(CalendarInfo c) => {
+      'id': c.id,
+      'n': c.name,
+      'c': ?c.colorHex,
+      'a': ?c.accountName,
+      if (c.readOnly) 'ro': true,
+    };
+
+CalendarInfo _calendarFromJson(Map<String, dynamic> m) => CalendarInfo(
+      id: m['id'] as String,
+      name: m['n'] as String,
+      colorHex: m['c'] as String?,
+      accountName: m['a'] as String?,
+      readOnly: m['ro'] == true,
+    );

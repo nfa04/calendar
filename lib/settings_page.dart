@@ -3,10 +3,14 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 
 import 'calendar/caldav_provider.dart';
+import 'calendar/google_calendar_provider.dart';
 import 'calendar/calendar_service.dart';
+import 'effects_settings.dart';
+import 'sync/sync_engine.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
 import 'theme_settings.dart';
+import 'l10n.dart';
 
 /// Lets the user choose which device calendars appear in the planner.
 class SettingsPage extends StatefulWidget {
@@ -53,7 +57,7 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = 'Could not load calendars.';
+        _error = tr('Could not load calendars.');
         _loading = false;
       });
     }
@@ -76,15 +80,18 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Settings',
+        title: Text(tr('Settings'),
             style: TextStyle(fontWeight: FontWeight.w300)),
       ),
       body: ListView(
         children: [
           const _ThemeSection(),
+          const _EffectsSection(),
           const _InkSection(),
           const _FontSection(),
           _CalDavSection(onChanged: _load),
+          _GoogleSection(onChanged: _load),
+          const _SyncSection(),
           ..._body(),
           if (_calendars.any((c) => !c.readOnly))
             _DefaultCalendar(calendars: _calendars),
@@ -95,33 +102,33 @@ class _SettingsPageState extends State<SettingsPage> {
 
   List<Widget> _body() {
     if (!_service.isAvailable) {
-      return [const _Message(
-          'Device calendars are only available on Android and iOS.')];
+      return [_Message(
+          tr('Device calendars are only available on Android and iOS.'))];
     }
     if (_loading) return const [Center(child: Padding(padding: EdgeInsets.all(32), child: CircularProgressIndicator()))];
     if (_error != null) {
-      return [_Message(_error!, actionLabel: 'Retry', onAction: _load)];
+      return [_Message(_error!, actionLabel: tr('Retry'), onAction: _load)];
     }
     if (!_hasAccess) {
       return [_Message(
-        'Allow calendar access to choose which calendars to show.',
-        actionLabel: 'Allow access',
+        tr('Allow calendar access to choose which calendars to show.'),
+        actionLabel: tr('Allow access'),
         onAction: () => _load(requestAccess: true),
       )];
     }
     if (_calendars.isEmpty) {
-      return [const _Message('No calendars found on this device.')];
+      return [_Message(tr('No calendars found on this device.'))];
     }
 
     // Group by account, e.g. "me@gmail.com".
     final groups = <String, List<CalendarInfo>>{};
     for (final c in _calendars) {
-      groups.putIfAbsent(c.accountName ?? 'Other', () => []).add(c);
+      groups.putIfAbsent(c.accountName ?? tr('Other'), () => []).add(c);
     }
     return [
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(24, 16, 24, 8),
-          child: Text('CALENDARS',
+          child: Text(tr('CALENDARS'),
               style: TextStyle(
                   fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
         ),
@@ -189,7 +196,7 @@ class _FontSection extends StatelessWidget {
       await FontSettings.instance.import(path);
     } catch (e) {
       messenger.showSnackBar(
-          const SnackBar(content: Text('Could not load that font file.')));
+          SnackBar(content: Text(tr('Could not load that font file.'))));
     }
   }
 
@@ -203,7 +210,7 @@ class _FontSection extends StatelessWidget {
           final selected = fonts.selectedFamily == family;
           return ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-            title: Text(label, style: TextStyle(fontFamily: family)),
+            title: Text(tr(label), style: TextStyle(fontFamily: family)),
             leading: Icon(
                 selected ? Icons.radio_button_checked : Icons.radio_button_off,
                 size: 20),
@@ -211,7 +218,7 @@ class _FontSection extends StatelessWidget {
                 ? null
                 : IconButton(
                     icon: const Icon(Icons.close, size: 18),
-                    tooltip: 'Remove font',
+                    tooltip: tr('Remove font'),
                     onPressed: () => fonts.remove(font)),
             onTap: () => fonts.select(family),
           );
@@ -220,9 +227,9 @@ class _FontSection extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Padding(
+            Padding(
               padding: EdgeInsets.fromLTRB(24, 16, 24, 8),
-              child: Text('FONT',
+              child: Text(tr('FONT'),
                   style: TextStyle(
                       fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
             ),
@@ -233,7 +240,7 @@ class _FontSection extends StatelessWidget {
               child: OutlinedButton.icon(
                 onPressed: () => _import(context),
                 icon: const Icon(Icons.upload_file, size: 18),
-                label: const Text('Import font file (.ttf, .otf)'),
+                label: Text(tr('Import font file (.ttf, .otf)')),
               ),
             ),
             const Divider(height: 32),
@@ -255,9 +262,9 @@ class _ThemeSection extends StatelessWidget {
       builder: (context, _) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: Text('APPEARANCE',
+            child: Text(tr('APPEARANCE'),
                 style: TextStyle(
                     fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
           ),
@@ -268,7 +275,7 @@ class _ThemeSection extends StatelessWidget {
           ])
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-              title: Text(label),
+              title: Text(tr(label)),
               leading: Icon(
                   settings.mode == mode
                       ? Icons.radio_button_checked
@@ -294,17 +301,17 @@ class _InkSection extends StatelessWidget {
       builder: (context, _) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
+          Padding(
             padding: EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: Text('HANDWRITING',
+            child: Text(tr('HANDWRITING'),
                 style: TextStyle(
                     fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
           ),
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-            title: const Text('Draw with finger'),
-            subtitle: const Text(
-                'Off: only a pen draws, fingers scroll and type.'),
+            title: Text(tr('Draw with finger')),
+            subtitle: Text(
+                tr('Off: only a pen draws, fingers scroll and type.')),
             value: ink.fingerDraws,
             onChanged: ink.setFingerDraws,
           ),
@@ -342,11 +349,11 @@ class _DefaultCalendarState extends State<_DefaultCalendar> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
       child: Row(children: [
-        const Expanded(child: Text('New events go to')),
+        Expanded(child: Text(tr('New events go to'))),
         DropdownButton<String?>(
           value: value,
           items: [
-            const DropdownMenuItem(value: null, child: Text('Default')),
+            DropdownMenuItem(value: null, child: Text(tr('Default'))),
             for (final c in writable)
               DropdownMenuItem(
                   value: c.id,
@@ -381,6 +388,10 @@ class _CalDavSectionState extends State<_CalDavSection> {
       builder: (_) => _CalDavDialog(initial: _dav.config),
     );
     if (saved == true) {
+      // A different server has a different copy of the notebook.
+      await SyncEngine.instance.reset();
+      SyncEngine.instance.syncNow();
+      if (!mounted) return;
       setState(() {});
       widget.onChanged();
     }
@@ -388,6 +399,8 @@ class _CalDavSectionState extends State<_CalDavSection> {
 
   Future<void> _remove() async {
     await _dav.save(null);
+    await SyncEngine.instance.setEnabled(false);
+    await SyncEngine.instance.reset();
     if (!mounted) return;
     setState(() {});
     widget.onChanged();
@@ -399,28 +412,90 @@ class _CalDavSectionState extends State<_CalDavSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Padding(
+        Padding(
           padding: EdgeInsets.fromLTRB(24, 16, 24, 4),
-          child: Text('ACCOUNTS',
+          child: Text(tr('ACCOUNTS'),
               style: TextStyle(
                   fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
         ),
         ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 24),
           leading: const Icon(Icons.cloud_sync_outlined),
-          title: Text(c == null ? 'Add a calendar account' : c.username),
+          title: Text(c == null ? tr('Add a calendar account') : c.username),
           subtitle: Text(c == null
-              ? 'iCloud, Fastmail, Nextcloud and others'
+              ? tr('iCloud, Fastmail, Nextcloud and others')
               : c.url),
           onTap: _edit,
           trailing: c == null
               ? null
               : IconButton(
-                  tooltip: 'Remove account',
+                  tooltip: tr('Remove account'),
                   icon: const Icon(Icons.close),
                   onPressed: _remove),
         ),
       ],
+    );
+  }
+}
+
+/// Google Calendar: sign in with a Google account (OAuth).
+class _GoogleSection extends StatefulWidget {
+  const _GoogleSection({required this.onChanged});
+  final VoidCallback onChanged;
+
+  @override
+  State<_GoogleSection> createState() => _GoogleSectionState();
+}
+
+class _GoogleSectionState extends State<_GoogleSection> {
+  final _google = GoogleCalendarProvider.instance;
+  bool _busy = false;
+
+  Future<void> _signIn() async {
+    setState(() => _busy = true);
+    try {
+      await _google.signIn();
+    } on CalendarException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    widget.onChanged();
+  }
+
+  Future<void> _signOut() async {
+    await _google.signOut();
+    if (!mounted) return;
+    setState(() {});
+    widget.onChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Hidden in builds without a Google client id.
+    if (!_google.supported && !_google.signedIn) return const SizedBox.shrink();
+    final signedIn = _google.signedIn;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+      leading: const Icon(Icons.event_outlined),
+      title: Text(signedIn ? (_google.email ?? tr('Google account')) : tr('Add Google Calendar')),
+      subtitle: Text(signedIn
+          ? (_google.lastError ?? 'Google Calendar')
+          : tr('Sign in with your Google account')),
+      isThreeLine: signedIn && _google.lastError != null,
+      onTap: signedIn ? null : _busy ? _google.cancelSignIn : _signIn,
+      trailing: _busy
+          ? const SizedBox(
+              width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+          : signedIn
+              ? IconButton(
+                  tooltip: tr('Sign out'),
+                  icon: const Icon(Icons.close),
+                  onPressed: _signOut)
+              : null,
     );
   }
 }
@@ -543,7 +618,7 @@ class _CalDavDialogState extends State<_CalDavDialog> {
     final config =
         CalDavConfig(url: _url, username: _user.text.trim(), password: _pass.text);
     if (config.url.isEmpty || config.username.isEmpty || config.password.isEmpty) {
-      setState(() => _error = 'Please fill in every field.');
+      setState(() => _error = tr('Please fill in every field.'));
       return;
     }
     setState(() {
@@ -566,13 +641,13 @@ class _CalDavDialogState extends State<_CalDavDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Add a calendar account'),
+      title: Text(tr('Add a calendar account')),
       content: SingleChildScrollView(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           DropdownButtonFormField<_Preset>(
             initialValue: _preset,
             isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Provider'),
+            decoration: InputDecoration(labelText: tr('Provider')),
             items: [
               for (final p in _presets)
                 DropdownMenuItem(value: p, child: Text(p.name)),
@@ -588,22 +663,22 @@ class _CalDavDialogState extends State<_CalDavDialog> {
               keyboardType: TextInputType.url,
               autocorrect: false,
               decoration: InputDecoration(
-                  labelText: _preset.hostLabel, hintText: _preset.hostHint),
+                  labelText: _preset.hostLabel == null ? null : tr(_preset.hostLabel!), hintText: _preset.hostHint),
             ),
           TextField(
             controller: _user,
             autocorrect: false,
             keyboardType: TextInputType.emailAddress,
-            decoration: InputDecoration(labelText: _preset.userLabel),
+            decoration: InputDecoration(labelText: tr(_preset.userLabel)),
           ),
           TextField(
             controller: _pass,
             obscureText: true,
-            decoration: const InputDecoration(labelText: 'App password'),
+            decoration: InputDecoration(labelText: tr('App password')),
           ),
           if (_preset.help != null) ...[
             const SizedBox(height: 12),
-            Text(_preset.help!,
+            Text(tr(_preset.help!),
                 style: const TextStyle(fontSize: 12, color: Color(0xFF9A9A9F))),
           ],
           if (_error != null) ...[
@@ -616,11 +691,166 @@ class _CalDavDialogState extends State<_CalDavDialog> {
       actions: [
         TextButton(
             onPressed: _busy ? null : () => Navigator.pop(context),
-            child: const Text('Cancel')),
+            child: Text(tr('Cancel'))),
         TextButton(
             onPressed: _busy ? null : _connect,
-            child: Text(_busy ? 'Connecting…' : 'Connect')),
+            child: Text(_busy ? tr('Connecting…') : tr('Connect'))),
       ],
+    );
+  }
+}
+
+class _EffectsSection extends StatelessWidget {
+  const _EffectsSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final fx = EffectsSettings.instance;
+    return ListenableBuilder(
+      listenable: fx,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(24, 16, 24, 8),
+            child: Text(tr('PAPER AND EFFECTS'),
+                style: TextStyle(
+                    fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Page-turn animation')),
+            subtitle: Text(
+                tr('Curl the page when paging through weeks, months and years')),
+            value: fx.pageTurn,
+            onChanged: fx.setPageTurn,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Paper texture')),
+            subtitle: Text(
+                tr('Paper grain, stacked page edges and a shadow in the binding')),
+            value: fx.paperTexture,
+            onChanged: fx.setPaperTexture,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Page-turn sound')),
+            subtitle: Text(tr('A paper rustle when a page turns')),
+            value: fx.sounds,
+            onChanged: fx.setSounds,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Writing sound')),
+            subtitle: Text(tr('A pencil scratching as you write (experimental)')),
+            value: fx.writingSound,
+            onChanged: fx.setWritingSound,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Vibration')),
+            subtitle: Text(
+                tr('A light tap when a page turns (phones only; iPads have no vibration)')),
+            value: fx.haptics,
+            onChanged: fx.setHaptics,
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(24, 12, 24, 8),
+            child: Text(tr('Paper colour')),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Wrap(spacing: 12, runSpacing: 8, children: [
+              for (final t in PaperTone.values)
+                ChoiceChip(
+                  avatar: CircleAvatar(
+                      backgroundColor: t.color,
+                      child: Icon(Icons.circle_outlined,
+                          size: 16, color: Colors.black.withValues(alpha: 0.18))),
+                  label: Text(tr(t.label)),
+                  selected: fx.tone == t,
+                  onSelected: (_) => fx.setTone(t),
+                ),
+            ]),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(24, 6, 24, 0),
+            child: Text(tr('Used in light mode; dark mode keeps its dark paper.'),
+                style: TextStyle(fontSize: 12, color: Color(0xFF9A9A9F))),
+          ),
+          const Divider(height: 32),
+        ],
+      ),
+    );
+  }
+}
+
+
+/// Keeping the notebook (handwriting, notes, photos, pages) the same on every
+/// device, in the CalDAV account.
+class _SyncSection extends StatelessWidget {
+  const _SyncSection();
+
+  static String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return tr('just now');
+    if (d.inMinutes < 60) return tr('{n} min ago', {'n': d.inMinutes});
+    if (d.inHours < 24) return tr('{n} h ago', {'n': d.inHours});
+    return tr('{n} d ago', {'n': d.inDays});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sync = SyncEngine.instance;
+    return ListenableBuilder(
+      listenable: sync,
+      builder: (context, _) {
+        final has = sync.backend?.ready ?? false;
+        final status = !sync.enabled
+            ? null
+            : sync.running
+                ? tr('Syncing…')
+                : sync.error ??
+                    (sync.lastSync == null
+                        ? tr('Not synced yet')
+                        : tr('Synced {when}', {'when': _ago(sync.lastSync!)}));
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(24, 16, 24, 4),
+              child: Text(tr('SYNC'),
+                  style: TextStyle(
+                      fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
+            ),
+            SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: Text(tr('Sync the notebook')),
+              subtitle: Text(has
+                  ? tr('Handwriting, notes, photos and extra pages are kept in a '
+                      'calendar called "Notebook data" on your account. '
+                      'Please leave that calendar alone.')
+                  : tr('Add a calendar account above first.')),
+              value: sync.enabled && has,
+              onChanged: has ? sync.setEnabled : null,
+            ),
+            if (status != null)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                dense: true,
+                title: Text(status,
+                    style: TextStyle(
+                        color: sync.error == null
+                            ? null
+                            : Theme.of(context).colorScheme.error)),
+                trailing: TextButton(
+                    onPressed: sync.running ? null : sync.syncNow,
+                    child: Text(tr('Sync now'))),
+              ),
+          ],
+        );
+      },
     );
   }
 }

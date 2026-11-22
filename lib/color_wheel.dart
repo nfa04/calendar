@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'l10n.dart';
 
 /// Lets the user pick any colour on a hue/saturation wheel plus a brightness
 /// slider; null if cancelled.
@@ -40,7 +41,7 @@ class _ColorWheelDialogState extends State<_ColorWheelDialog> {
     final marker = Offset(r + math.cos(angle) * _hsv.saturation * r,
         r + math.sin(angle) * _hsv.saturation * r);
     return AlertDialog(
-      title: const Text('Pick a color'),
+      title: Text(tr('Pick a color')),
       content: SizedBox(
         width: _size,
         child: SingleChildScrollView(
@@ -93,10 +94,10 @@ class _ColorWheelDialogState extends State<_ColorWheelDialog> {
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel')),
+            child: Text(tr('Cancel'))),
         FilledButton(
             onPressed: () => Navigator.pop<Color>(context, color),
-            child: const Text('Use')),
+            child: Text(tr('Use'))),
       ],
     );
   }

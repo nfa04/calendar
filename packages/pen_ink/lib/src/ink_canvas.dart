@@ -29,7 +29,15 @@ class InkCanvas extends StatefulWidget {
     this.onStroke,
     this.onErase,
     this.onReplace,
+    this.onDrawStart,
+    this.onDrawSpeed,
+    this.onDrawEnd,
   });
+
+  /// The pen touched down to draw, moved (with its speed in logical pixels
+  /// per second) and lifted. For feedback such as a scratching sound.
+  final VoidCallback? onDrawStart, onDrawEnd;
+  final ValueChanged<double>? onDrawSpeed;
 
   final List<InkStroke> strokes;
 
@@ -78,6 +86,8 @@ class _InkCanvasState extends State<InkCanvas> {
   /// Strokes picked with the lasso, in drawing order.
   List<InkStroke> _selected = const [];
   Offset _dragFrom = Offset.zero, _drag = Offset.zero;
+  Offset _lastAt = Offset.zero;
+  Duration _lastTime = Duration.zero;
 
   @override
   void dispose() {
@@ -155,6 +165,9 @@ class _InkCanvasState extends State<InkCanvas> {
         ..points.clear()
         ..pressures.clear();
       _add(at, _pressure(e, first: true));
+      _lastAt = at;
+      _lastTime = e.timeStamp;
+      widget.onDrawStart?.call();
     }
   }
 
@@ -165,6 +178,12 @@ class _InkCanvasState extends State<InkCanvas> {
         _erase(at);
       case _Gesture.draw:
         _add(at, _pressure(e));
+        final dt = (e.timeStamp - _lastTime).inMicroseconds;
+        if (dt > 0 && widget.onDrawSpeed != null) {
+          widget.onDrawSpeed!((at - _lastAt).distance / dt * 1e6);
+        }
+        _lastAt = at;
+        _lastTime = e.timeStamp;
       case _Gesture.lasso:
         if ((_lasso.last - at).distanceSquared >= 4) {
           _lasso.add(at);
@@ -240,6 +259,7 @@ class _InkCanvasState extends State<InkCanvas> {
         }
         _live.ping();
       case _Gesture.draw:
+        widget.onDrawEnd?.call();
         final pts = List<Offset>.of(_liveStroke.points);
         final raw = _liveStroke.pressures;
         final hasP = widget.tool.usesPressure &&
@@ -261,6 +281,7 @@ class _InkCanvasState extends State<InkCanvas> {
   }
 
   void _cancel() {
+    if (_gesture == _Gesture.draw) widget.onDrawEnd?.call();
     _hidden.clear();
     _liveStroke.clear();
     _lasso.clear();

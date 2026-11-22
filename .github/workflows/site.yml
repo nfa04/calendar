@@ -1,0 +1,51 @@
+name: Site
+
+# The countdown site (site/) at the root, the Flutter web build under /live/.
+on:
+  push:
+    branches: [main]
+    paths: [site/**, lib/**, packages/**, web/**, pubspec.yaml, pubspec.lock, .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.47.7 # keep in step with builds.yml
+  # "/live/" when the site has its own domain (or is a user site); on a project site
+  # it must be "/<repository>/live/", e.g. "/calendar/live/"
+  LIVE_BASE_HREF: /live/
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build web --release --no-web-resources-cdn --no-wasm-dry-run --base-href "$LIVE_BASE_HREF" --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
+      - name: Assemble
+        run: |
+          mkdir _site
+          cp -R site/. _site/
+          cp -R build/web _site/live
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

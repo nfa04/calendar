@@ -42,16 +42,19 @@ class _YearSpread extends StatelessWidget {
     );
   }
 
+  static final _all = [for (var m = 1; m <= 12; m++) m];
+
+  /// Left and right pages of the two-page layout.
+  (Widget, Widget) pages() =>
+      (_grid(_all.sublist(0, 6), 2), _grid(_all.sublist(6), 2));
+
   @override
   Widget build(BuildContext context) {
-    final all = [for (var m = 1; m <= 12; m++) m];
     if (MediaQuery.sizeOf(context).width < 600) {
-      return _BookFrame(child: _grid(all, 3));
+      return _BookFrame(child: _grid(_all, 3));
     }
-    return _Book(
-      left: _grid(all.sublist(0, 6), 2),
-      right: _grid(all.sublist(6), 2),
-    );
+    final (left, right) = pages();
+    return _Book(left: left, right: right);
   }
 }
 
@@ -87,7 +90,7 @@ class _MiniMonth extends StatelessWidget {
               child: SizedBox(
                 width: double.infinity,
                 child: Text(
-                  _monthNames[month.month - 1],
+                  monthNames[month.month - 1],
                   style: TextStyle(
                       fontSize: (font + 3).clamp(10.0, 15.0),
                       fontWeight: FontWeight.w300,
@@ -97,7 +100,7 @@ class _MiniMonth extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Row(children: [
-              for (final l in 'MTWTFSS'.split(''))
+              for (final l in [for (final d in dayNames) d[0]])
                 Expanded(
                   child: Text(l,
                       textAlign: TextAlign.center,

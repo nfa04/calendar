@@ -1,0 +1,19 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Linux",
+      "request": "launch",
+      "type": "dart",
+      "deviceId": "linux",
+      "toolArgs": ["--dart-define-from-file=google_oauth.json"]
+    },
+    {
+      "name": "Tablet (Android)",
+      "request": "launch",
+      "type": "dart",
+      "deviceId": "adb-R52N81W9WCA-yuvpBf._adb-tls-connect._tcp",
+      "toolArgs": ["--dart-define-from-file=google_oauth.json"]
+    }
+  ]
+}

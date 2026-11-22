@@ -1,0 +1,62 @@
+import 'dart:typed_data';
+import '../l10n.dart';
+
+/// One synchronised piece of the notebook: a day's handwriting, a note, a
+/// photo and so on. [id] looks like `ink/2026-11-21`.
+class RemoteItem {
+  const RemoteItem({
+    required this.id,
+    required this.updatedAt,
+    this.deleted = false,
+    required this.data,
+  });
+
+  final String id;
+
+  /// When it was last edited, in milliseconds since the epoch. The newer
+  /// edit wins when two devices disagree.
+  final int updatedAt;
+
+  /// A tombstone: the item was removed, [data] is empty.
+  final bool deleted;
+  final Uint8List data;
+}
+
+class SyncException implements Exception {
+  const SyncException(this._message, {this.fatal = false});
+  final String _message;
+
+  /// Shown to people, so in their language.
+  String get message => tr(_message);
+
+  /// The whole sync should stop (wrong password, server unreachable), as
+  /// opposed to a problem with just one item.
+  final bool fatal;
+  @override
+  String toString() => message;
+}
+
+/// Where the notebook is kept remotely. The sync engine only knows this
+/// interface, so a new kind of storage (WebDAV files on a Nextcloud, say) is
+/// one more implementation and nothing else changes.
+abstract class SyncBackend {
+  /// Short name for the settings screen, e.g. "CalDAV".
+  String get label;
+
+  /// Whether the backend has an account to talk to.
+  bool get ready;
+
+  /// Creates whatever is needed on the server (a folder, a calendar…).
+  Future<void> prepare();
+
+  /// Every item on the server with an opaque version tag that changes
+  /// whenever the item does (an ETag, typically).
+  Future<Map<String, String>> list();
+
+  /// The item, or null if it is gone.
+  Future<RemoteItem?> read(String id);
+
+  /// Stores [item], replacing what is there. Returns the new version tag if
+  /// the server told us.
+  Future<String?> write(RemoteItem item);
+}

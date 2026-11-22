@@ -8,6 +8,11 @@
 	<string>Show your calendar events in the weekly planner.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Show your calendar events in the weekly planner.</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>de</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>

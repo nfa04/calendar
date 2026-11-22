@@ -9,6 +9,7 @@ import 'package:xml/xml.dart';
 import 'calendar_provider.dart';
 import 'ical.dart';
 import 'models.dart';
+import '../l10n.dart';
 
 /// Where and how to reach a CalDAV server.
 class CalDavConfig {
@@ -31,6 +32,11 @@ class CalDavProvider implements CalendarProvider {
   CalDavConfig? _config;
   List<CalendarInfo>? _calendars;
   DateTime? _calendarsAt;
+  Uri? _home, _dataUrl;
+
+  /// The calendar that holds the synchronised notebook (photos, handwriting…).
+  /// It is never offered as a calendar to show events from.
+  static const dataCalendarName = 'Notebook data';
 
   CalDavConfig? get config => _config;
   bool get configured => _config != null;
@@ -66,6 +72,7 @@ class CalDavProvider implements CalendarProvider {
     }
     _config = c;
     _calendars = null;
+    _home = _dataUrl = null;
   }
 
   /// Connects with [c] and returns the calendars found; throws
@@ -232,6 +239,56 @@ class CalDavProvider implements CalendarProvider {
     if (r.statusCode != 404) _check(r, 'delete the event');
   }
 
+  // --- Raw access for the notebook sync ----------------------------------------
+
+  /// A request to the configured server, with credentials and redirects
+  /// handled.
+  Future<http.Response> raw(String method, Uri url,
+          {String? depth, String? body, Map<String, String> headers = const {}}) =>
+      _send(_need(), method, url, depth: depth, body: body, headers: headers);
+
+  /// The collection holding the notebook, created on first use. It is a
+  /// calendar for journal entries only, so events never show up in it.
+  Future<Uri> dataCollection() async {
+    final known = _dataUrl;
+    if (known != null) return known;
+    final c = _need();
+    if (_home == null) await _discover(c);
+    final home = _home!;
+    final r = await _send(c, 'PROPFIND', home, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/></d:prop></d:propfind>''');
+    if (r.statusCode == 401 || r.statusCode == 403) {
+      throw const CalendarException('Wrong username or password.');
+    }
+    for (final resp in _responses(r.body)) {
+      if (_isCalendar(resp) && _text(resp, 'displayname') == dataCalendarName) {
+        final href = _text(resp, 'href');
+        if (href != null) return _dataUrl = home.resolve(href);
+      }
+    }
+    final url = home.resolve('notebook-data/');
+    final made = await _send(c, 'MKCALENDAR', url, body: '''<?xml version="1.0" encoding="utf-8"?>
+<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop>
+<d:displayname>$dataCalendarName</d:displayname>
+<c:supported-calendar-component-set><c:comp name="VJOURNAL"/></c:supported-calendar-component-set>
+</d:prop></d:set></c:mkcalendar>''');
+    // 405: it exists already under that address.
+    if (made.statusCode != 405) _check(made, 'create the notebook calendar');
+    return _dataUrl = url;
+  }
+
+  /// Every resource in [collection] with its ETag.
+  Future<Map<Uri, String>> etagsIn(Uri collection) async {
+    final r = await _send(_need(), 'PROPFIND', collection, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>''');
+    if (r.statusCode != 207) _check(r, 'list the notebook');
+    return {
+      for (final resp in _responses(r.body))
+        if (_text(resp, 'href') != null && _text(resp, 'getetag') != null)
+          collection.resolve(_text(resp, 'href')!): _text(resp, 'getetag')!,
+    };
+  }
+
   // --- Discovery -------------------------------------------------------------
 
   Future<List<CalendarInfo>> _discover(CalDavConfig c) async {
@@ -267,6 +324,7 @@ class CalDavProvider implements CalendarProvider {
           'The server did not answer like a CalDAV server. Check the address.');
     }
     if (_isCalendar(first)) {
+      _home = start.resolve(start.path.endsWith('/') ? '..' : '.');
       return [_info(first, start)].whereType<CalendarInfo>().toList();
     }
 
@@ -286,6 +344,8 @@ class CalDavProvider implements CalendarProvider {
       }
     }
 
+    _home = home;
+
     // 2. The calendars in the home.
     final r = await _send(c, 'PROPFIND', home, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>
@@ -295,7 +355,7 @@ class CalDavProvider implements CalendarProvider {
       throw const CalendarException('Wrong username or password.');
     }
     if (r.statusCode != 207) {
-      throw CalendarException('The server refused the request (${r.statusCode}).');
+      throw CalendarException(tr('The server refused the request ({code}).', {'code': r.statusCode}));
     }
     final found = [
       for (final resp in _responses(r.body))
@@ -323,6 +383,7 @@ class CalDavProvider implements CalendarProvider {
         .map((e) => e.getAttribute('name')?.toUpperCase())
         .toList();
     if (comps.isNotEmpty && !comps.contains('VEVENT')) return null; // tasks only
+    if (_text(resp, 'displayname') == dataCalendarName) return null;
     final href = _text(resp, 'href');
     if (href == null) return null;
     final url = base.resolve(href).toString();
@@ -382,7 +443,8 @@ class CalDavProvider implements CalendarProvider {
       } on CalendarException {
         rethrow;
       } catch (e) {
-        throw CalendarException('Could not reach the server: $e');
+        throw CalendarException(tr('Could not reach the server: {error}', {'error': e}),
+            offline: true);
       }
       if ({301, 302, 307, 308}.contains(r.statusCode) &&
           r.headers['location'] != null) {
@@ -398,9 +460,9 @@ class CalDavProvider implements CalendarProvider {
     if (r.statusCode >= 200 && r.statusCode < 300) return;
     if (r.statusCode == 401 || r.statusCode == 403) {
       throw CalendarException(
-          'Not allowed to $what (${r.statusCode}). Is the calendar read-only?');
+          tr('Not allowed to {what} ({code}). Is the calendar read-only?', {'what': tr(what), 'code': r.statusCode}));
     }
-    throw CalendarException('Could not $what (server said ${r.statusCode}).');
+    throw CalendarException(tr('Could not {what} (server said {code}).', {'what': tr(what), 'code': r.statusCode}));
   }
 
   List<XmlElement> _responses(String body) {

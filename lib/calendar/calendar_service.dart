@@ -4,8 +4,11 @@ import 'caldav_provider.dart';
 import 'calendar_provider.dart';
 import 'composite_calendar_provider.dart';
 import 'device_calendar_provider.dart';
+import 'google_calendar_provider.dart';
 import 'models.dart';
+import 'offline_calendar.dart';
 import 'unsupported_calendar_provider.dart';
+import '../l10n.dart';
 
 export 'models.dart';
 
@@ -16,7 +19,24 @@ CalendarProvider createDefaultProvider() {
   final CalendarProvider device = DeviceCalendarProvider().isAvailable
       ? DeviceCalendarProvider()
       : const UnsupportedCalendarProvider();
-  return CompositeCalendarProvider(device: device, dav: CalDavProvider.instance);
+  final dav = CalDavProvider.instance, google = GoogleCalendarProvider.instance;
+  // The device calendar works offline by itself; the online accounts get a
+  // copy of their events on the device and an outbox for changes.
+  return CompositeCalendarProvider(
+    device: device,
+    dav: OfflineCalendar(dav,
+        source: 'caldav',
+        idPrefix: CalDavProvider.idPrefix,
+        account: () => dav.config == null
+            ? null
+            : '${dav.config!.url}|${dav.config!.username}'),
+    google: OfflineCalendar(google,
+        source: 'google',
+        idPrefix: GoogleCalendarProvider.idPrefix,
+        // The email survives an expired browser token; only signing out
+        // clears it.
+        account: () => google.email ?? (google.signedIn ? '?' : null)),
+  );
 }
 
 /// App-level calendar logic on top of a [CalendarProvider]: access handling
@@ -89,6 +109,12 @@ class CalendarService {
 
   // --- Reading ---------------------------------------------------------------
 
+  /// Why a backend (Google, CalDAV) failed on the last read, if it did.
+  String? get lastError {
+    final p = _provider;
+    return p is CompositeCalendarProvider ? p.lastError : null;
+  }
+
   /// All calendars (empty without access). Used by settings.
   Future<List<CalendarInfo>> listCalendars() async {
     if (!_provider.isAvailable) return const [];
@@ -130,7 +156,7 @@ class CalendarService {
       final names = attendees.map((a) => a.name ?? a.email).join(', ');
       description = [
         if (description != null && description.isNotEmpty) description,
-        'With: $names',
+        tr('With: {names}', {'names': names}),
       ].join('\n');
     }
     return _provider.createEvent(

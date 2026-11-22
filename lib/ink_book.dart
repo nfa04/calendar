@@ -6,6 +6,7 @@ import 'package:pen_ink/pen_ink.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'storage/planner_store.dart';
+import 'sync/sync_engine.dart';
 import 'theme_settings.dart';
 
 /// Pen colours; a stroke stores the index, so ink follows light/dark mode.
@@ -19,14 +20,16 @@ abstract final class InkPalette {
   static bool isCustom(int i) => i >= customBase;
   static int fromColor(Color c) => 0xFF000000 | (c.toARGB32() & 0xFFFFFF);
 
-  static Color resolve(int i) {
+  static Color resolve(int i) => resolveFor(i, dark: Palette.dark);
+
+  /// The colour on dark or light paper (a printout is always light).
+  static Color resolveFor(int i, {required bool dark}) {
     if (isCustom(i)) return Color(i);
-    final dark = Palette.dark;
     return switch (i) {
       1 => dark ? const Color(0xFFFF7B6E) : const Color(0xFFC0392B),
       2 => dark ? const Color(0xFF86B6FF) : const Color(0xFF2D5BA8),
       3 => dark ? const Color(0xFF74D3A0) : const Color(0xFF2E7D4F),
-      _ => Palette.ink,
+      _ => dark ? const Color(0xFFECECEE) : const Color(0xFF1C1C1E),
     };
   }
 }
@@ -237,6 +240,36 @@ class InkBook {
     _timers.remove(key)?.cancel();
     final list = strokesOf(key);
     await _store?.saveInk(key, list.isEmpty ? null : InkCodec.encode(list));
+    SyncEngine.instance.touch('ink/$key');
+  }
+
+  /// Wipes a section's handwriting (its page was removed).
+  void clear(String key) {
+    if (strokesOf(key).isEmpty) return;
+    _data.remove(key);
+    _changed(key);
+  }
+
+  // --- Sync ----------------------------------------------------------------
+
+  Iterable<String> get keys =>
+      [for (final e in _data.entries) if (e.value.isNotEmpty) e.key];
+
+  Uint8List? encoded(String key) {
+    final list = strokesOf(key);
+    return list.isEmpty ? null : InkCodec.encode(list);
+  }
+
+  /// Takes over what another device wrote.
+  Future<void> applyRemote(String key, Uint8List? data) async {
+    _timers.remove(key)?.cancel();
+    if (data == null) {
+      _data.remove(key);
+    } else {
+      _data[key] = InkCodec.decode(data);
+    }
+    await _store?.saveInk(key, data);
+    (_rev[key] ??= ValueNotifier(0)).value++;
   }
 
   /// Writes pending changes now (e.g. when the app goes to the background).

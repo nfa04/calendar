@@ -9,8 +9,26 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../sync/sync_engine.dart';
 import 'web_factory_stub.dart'
     if (dart.library.js_interop) 'web_factory_web.dart';
+
+/// What the sync knows about one item: when it was last edited here, whether
+/// that edit still has to go to the server, and the server's version tag of
+/// the copy we last saw.
+class SyncMeta {
+  const SyncMeta({required this.updatedAt, this.dirty = false, this.remoteVersion});
+  final int updatedAt;
+  final bool dirty;
+  final String? remoteVersion;
+
+  SyncMeta copyWith({int? updatedAt, bool? dirty, String? remoteVersion, bool clearVersion = false}) =>
+      SyncMeta(
+        updatedAt: updatedAt ?? this.updatedAt,
+        dirty: dirty ?? this.dirty,
+        remoteVersion: clearVersion ? null : remoteVersion ?? this.remoteVersion,
+      );
+}
 
 /// Permanent local storage for the user's own planner data (notes and day
 /// colours), backed by SQLite. Device-calendar events are not stored here.
@@ -49,18 +67,218 @@ class PlannerStore {
 
   static Future<Database> _openAt(String path) => openDatabase(
       path,
-      version: 2,
+      version: 5,
       onCreate: (db, _) async {
         await db.execute(
             'CREATE TABLE notes (key TEXT PRIMARY KEY, text TEXT NOT NULL)');
         await db.execute(
             'CREATE TABLE day_colors (key TEXT PRIMARY KEY, color INTEGER NOT NULL)');
         await db.execute(_inkTable);
+        for (final t in _v3Tables) {
+          await db.execute(t);
+        }
+        await db.execute(_themeTable);
+        for (final t in _v5Tables) {
+          await db.execute(t);
+        }
       },
       onUpgrade: (db, from, _) async {
         if (from < 2) await db.execute(_inkTable);
+        if (from < 3) {
+          for (final t in _v3Tables) {
+            await db.execute(t);
+          }
+        }
+        if (from < 4) await db.execute(_themeTable);
+        if (from < 5) {
+          for (final t in _v5Tables) {
+            await db.execute(t);
+          }
+        }
       },
     );
+
+  /// A copy of the events of online calendars (Google, CalDAV), so the
+  /// planner still shows them without a connection, and the changes made
+  /// meanwhile, waiting to be sent. [source] is the account kind.
+  static const _v5Tables = [
+    'CREATE TABLE event_cache (source TEXT NOT NULL, start INTEGER NOT NULL, '
+        '"end" INTEGER NOT NULL, json TEXT NOT NULL)',
+    'CREATE INDEX event_cache_range ON event_cache (source, start)',
+    'CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+        'source TEXT NOT NULL, json TEXT NOT NULL)',
+  ];
+
+  // --- Offline calendar ------------------------------------------------------
+
+  /// Replaces the saved events of [source] that overlap [from, to) with
+  /// [events] (start and end in ms, and the event as JSON).
+  Future<void> replaceCachedEvents(String source, DateTime from, DateTime to,
+          List<(int, int, String)> events) =>
+      _db.transaction((tx) async {
+        final f = from.millisecondsSinceEpoch, t = to.millisecondsSinceEpoch;
+        await tx.delete('event_cache',
+            where: 'source = ? AND start < ? AND ("end" > ? OR start >= ?)',
+            whereArgs: [source, t, f, f]);
+        final batch = tx.batch();
+        for (final (s, e, json) in events) {
+          batch.insert('event_cache', {'source': source, 'start': s, 'end': e, 'json': json});
+        }
+        await batch.commit(noResult: true);
+      });
+
+  /// Saved events of [source] overlapping [from, to), as JSON.
+  Future<List<String>> cachedEvents(String source, DateTime from, DateTime to) async {
+    final f = from.millisecondsSinceEpoch, t = to.millisecondsSinceEpoch;
+    return [
+      for (final r in await _db.query('event_cache',
+          columns: ['json'],
+          where: 'source = ? AND start < ? AND ("end" > ? OR start >= ?)',
+          whereArgs: [source, t, f, f]))
+        r['json'] as String,
+    ];
+  }
+
+  /// Forgets everything saved for [source] (another account was set up).
+  Future<void> clearCalendarCache(String source) async {
+    await _db.delete('event_cache', where: 'source = ?', whereArgs: [source]);
+    await _db.delete('outbox', where: 'source = ?', whereArgs: [source]);
+  }
+
+  /// Changes waiting to be sent, oldest first: (sequence number, JSON).
+  Future<List<(int, String)>> loadOutbox(String source) async => [
+        for (final r in await _db.query('outbox',
+            where: 'source = ?', whereArgs: [source], orderBy: 'seq'))
+          (r['seq'] as int, r['json'] as String),
+      ];
+
+  Future<int> addToOutbox(String source, String json) =>
+      _db.insert('outbox', {'source': source, 'json': json});
+
+  Future<void> updateOutbox(int seq, String json) =>
+      _db.update('outbox', {'json': json}, where: 'seq = ?', whereArgs: [seq]);
+
+  Future<void> removeFromOutbox(int seq) =>
+      _db.delete('outbox', where: 'seq = ?', whereArgs: [seq]);
+
+  /// The picture chosen for a week or a month (which photo, as JSON).
+  static const _themeTable =
+      'CREATE TABLE themes (key TEXT PRIMARY KEY, meta TEXT NOT NULL)';
+
+  Future<Map<String, String>> loadThemes() async => {
+        for (final r in await _db.query('themes'))
+          r['key'] as String: r['meta'] as String,
+      };
+
+  Future<void> saveTheme(String key, String? meta) async {
+    if (meta == null) {
+      await _db.delete('themes', where: 'key = ?', whereArgs: [key]);
+    } else {
+      await _db.insert('themes', {'key': key, 'meta': meta},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
+
+  /// Photos (placement as JSON, picture apart so moving one is cheap),
+  /// notes pages, and the bookkeeping of what has been synchronised.
+  static const _v3Tables = [
+    'CREATE TABLE photos (id TEXT PRIMARY KEY, meta TEXT NOT NULL)',
+    'CREATE TABLE photo_data (id TEXT PRIMARY KEY, data BLOB NOT NULL)',
+    'CREATE TABLE note_pages (id TEXT PRIMARY KEY, meta TEXT NOT NULL)',
+    'CREATE TABLE sync_meta (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, '
+        'dirty INTEGER NOT NULL, remote_version TEXT)',
+  ];
+
+  // --- Photos and notes pages --------------------------------------------
+
+  Future<Map<String, String>> loadPhotoMeta() async => {
+        for (final r in await _db.query('photos'))
+          r['id'] as String: r['meta'] as String,
+      };
+
+  /// Saves a photo's placement; null deletes the photo and its picture.
+  Future<void> savePhotoMeta(String id, String? meta) async {
+    if (meta == null) {
+      await _db.delete('photos', where: 'id = ?', whereArgs: [id]);
+      await _db.delete('photo_data', where: 'id = ?', whereArgs: [id]);
+    } else {
+      await _db.insert('photos', {'id': id, 'meta': meta},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
+
+  Future<Uint8List?> loadPhotoData(String id) async {
+    final r = await _db.query('photo_data',
+        columns: ['data'], where: 'id = ?', whereArgs: [id]);
+    return r.isEmpty ? null : r.first['data'] as Uint8List;
+  }
+
+  Future<void> savePhotoData(String id, Uint8List? data) async {
+    if (data == null) {
+      await _db.delete('photo_data', where: 'id = ?', whereArgs: [id]);
+    } else {
+      await _db.insert('photo_data', {'id': id, 'data': data},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
+
+  Future<List<String>> photoDataIds() async => [
+        for (final r in await _db.query('photo_data', columns: ['id']))
+          r['id'] as String,
+      ];
+
+  Future<Map<String, String>> loadPages() async => {
+        for (final r in await _db.query('note_pages'))
+          r['id'] as String: r['meta'] as String,
+      };
+
+  Future<void> savePage(String id, String? meta) async {
+    if (meta == null) {
+      await _db.delete('note_pages', where: 'id = ?', whereArgs: [id]);
+    } else {
+      await _db.insert('note_pages', {'id': id, 'meta': meta},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
+
+  // --- Sync bookkeeping ----------------------------------------------------
+
+  Future<Map<String, SyncMeta>> loadSyncMeta() async => {
+        for (final r in await _db.query('sync_meta'))
+          r['id'] as String: SyncMeta(
+            updatedAt: r['updated_at'] as int,
+            dirty: (r['dirty'] as int) != 0,
+            remoteVersion: r['remote_version'] as String?,
+          ),
+      };
+
+  Future<void> saveSyncMeta(String id, SyncMeta m) =>
+      _db.insert(
+          'sync_meta',
+          {
+            'id': id,
+            'updated_at': m.updatedAt,
+            'dirty': m.dirty ? 1 : 0,
+            'remote_version': m.remoteVersion,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace);
+
+  Future<void> clearSyncMeta() => _db.delete('sync_meta');
+
+  // --- Key listings, so the sync can find what exists ----------------------
+
+  Future<List<String>> noteKeys() async => [
+        for (final r in await _db.query('notes', columns: ['key']))
+          r['key'] as String,
+      ];
+  Future<List<String>> dayColorKeys() async => [
+        for (final r in await _db.query('day_colors', columns: ['key']))
+          r['key'] as String,
+      ];
+  Future<List<String>> inkKeys() async => [
+        for (final r in await _db.query('ink', columns: ['key']))
+          r['key'] as String,
+      ];
 
   Future<Map<String, String>> loadNotes() async => {
         for (final r in await _db.query('notes'))
@@ -130,7 +348,23 @@ class Notes {
     _timers[key] = Timer(_debounce, () {
       _timers.remove(key);
       _store.saveNote(key, value);
+      SyncEngine.instance.touch('note/$key');
     });
+  }
+
+  // --- Sync ----------------------------------------------------------------
+
+  Iterable<String> get keys => _data.keys;
+
+  /// Takes over a note another device wrote; null removes it.
+  Future<void> applyRemote(String key, String? text) async {
+    _timers.remove(key)?.cancel();
+    if (text == null || text.isEmpty) {
+      _data.remove(key);
+    } else {
+      _data[key] = text;
+    }
+    await _store.saveNote(key, text ?? '');
   }
 
   /// Writes any pending edits immediately (e.g. when the app is backgrounded).
@@ -139,6 +373,7 @@ class Notes {
     for (final k in pending) {
       _timers.remove(k)?.cancel();
       await _store.saveNote(k, _data[k] ?? '');
+      SyncEngine.instance.touch('note/$k');
     }
   }
 }

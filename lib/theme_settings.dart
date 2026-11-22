@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'effects_settings.dart';
+
 /// Light, dark, or follow the system.
 class ThemeSettings extends ChangeNotifier {
   ThemeSettings._();
@@ -30,7 +32,8 @@ class Palette {
   static bool dark = false;
 
   static Color get desk => dark ? const Color(0xFF121214) : Colors.white;
-  static Color get paper => dark ? const Color(0xFF1B1B1E) : Colors.white;
+  static Color get paper =>
+      dark ? const Color(0xFF1B1B1E) : EffectsSettings.instance.tone.color;
   static Color get ink => dark ? const Color(0xFFECECEE) : const Color(0xFF1C1C1E);
   static Color get muted => dark ? const Color(0xFF8E8E93) : const Color(0xFF9A9A9F);
   static Color get rule => dark ? const Color(0xFF38383C) : const Color(0xFFE6E6E8);

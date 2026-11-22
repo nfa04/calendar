@@ -1,3 +1,5 @@
+import '../l10n.dart';
+
 // App-level calendar models. These are deliberately independent of any
 // plugin or backend so providers can be swapped without touching the UI.
 
@@ -63,8 +65,15 @@ class CalendarEvent {
 /// Thrown by providers/services for failures a UI should show to the user
 /// (no access, unsupported platform, ...).
 class CalendarException implements Exception {
-  const CalendarException(this.message);
-  final String message;
+  const CalendarException(this._message, {this.offline = false});
+  final String _message;
+
+  /// The server could not be reached at all (no network, timeout). The
+  /// request may work later, unlike a refusal from the server.
+  final bool offline;
+
+  /// Shown to people, so in their language.
+  String get message => tr(_message);
 
   @override
   String toString() => message;

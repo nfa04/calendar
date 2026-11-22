@@ -1,11 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'calendar/caldav_provider.dart';
+import 'calendar/google_calendar_provider.dart';
+import 'calendar/offline_calendar.dart';
+import 'effects_settings.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
+import 'notes_book.dart';
+import 'page_themes.dart';
+import 'photos.dart';
 import 'storage/planner_store.dart';
+import 'sync/adapters.dart';
+import 'sync/caldav_sync_backend.dart';
+import 'sync/google_sync_backend.dart';
+import 'sync/sync_engine.dart';
 import 'theme_settings.dart';
 import 'week_spread.dart';
+import 'l10n.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -13,10 +25,21 @@ Future<void> main() async {
   final notes = Notes(store, await store.loadNotes());
   final dayColors = await store.loadDayColors();
   await CalDavProvider.instance.load();
+  await GoogleCalendarProvider.instance.load();
+  CalendarOutbox.instance.attach(store);
   await FontSettings.instance.load();
   await ThemeSettings.instance.load();
+  await EffectsSettings.instance.load();
   await InkSettings.instance.load();
   await InkBook.instance.attach(store);
+  await PhotoBook.instance.attach(store);
+  await NotesBook.instance.attach(store);
+  await ThemeBook.instance.attach(store);
+  await setUpSync(store, notes, dayColors);
+  SyncEngine.instance.backend = AutoSyncBackend([
+    CalDavSyncBackend(CalDavProvider.instance),
+    GoogleSyncBackend(GoogleCalendarProvider.instance),
+  ]);
   runApp(CalendarApp(store: store, notes: notes, dayColors: dayColors));
 }
 
@@ -35,9 +58,12 @@ class CalendarApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([FontSettings.instance, ThemeSettings.instance]),
+      listenable: Listenable.merge(
+          [FontSettings.instance, ThemeSettings.instance, EffectsSettings.instance]),
       builder: (context, _) => MaterialApp(
-        title: 'Calendar',
+        onGenerateTitle: (_) => tr('Calendar'),
+        supportedLocales: supportedLanguages,
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         debugShowCheckedModeBanner: false,
         themeMode: ThemeSettings.instance.mode,
         theme: _theme(Brightness.light),
@@ -46,7 +72,9 @@ class CalendarApp extends StatelessWidget {
         // with every theme change, before the pages are built.
         builder: (context, child) {
           Palette.dark = Theme.of(context).brightness == Brightness.dark;
-          return child!;
+          L10n.setLocale(Localizations.localeOf(context));
+          // A new language rebuilds everything, so no screen keeps old text.
+          return KeyedSubtree(key: ValueKey(L10n.lang), child: child!);
         },
         home: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
       ),
