@@ -1,6 +1,8 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'caldav_provider.dart';
 import 'calendar_provider.dart';
+import 'composite_calendar_provider.dart';
 import 'device_calendar_provider.dart';
 import 'models.dart';
 import 'unsupported_calendar_provider.dart';
@@ -11,8 +13,10 @@ export 'models.dart';
 /// another backend (CalDAV, Google, a macOS EventKit bridge, ...), return it
 /// here, e.g. per platform.
 CalendarProvider createDefaultProvider() {
-  final device = DeviceCalendarProvider();
-  return device.isAvailable ? device : const UnsupportedCalendarProvider();
+  final CalendarProvider device = DeviceCalendarProvider().isAvailable
+      ? DeviceCalendarProvider()
+      : const UnsupportedCalendarProvider();
+  return CompositeCalendarProvider(device: device, dav: CalDavProvider.instance);
 }
 
 /// App-level calendar logic on top of a [CalendarProvider]: access handling
@@ -48,6 +52,17 @@ class CalendarService {
     _settingsLoaded = true;
   }
 
+  static const _defaultKey = 'default_calendar_id';
+
+  /// Calendar that new events go to, or null for the backend's default.
+  Future<String?> defaultCalendarId() async =>
+      (await SharedPreferences.getInstance()).getString(_defaultKey);
+
+  Future<void> setDefaultCalendarId(String? id) async {
+    final prefs = await SharedPreferences.getInstance();
+    id == null ? await prefs.remove(_defaultKey) : await prefs.setString(_defaultKey, id);
+  }
+
   Future<bool> isCalendarVisible(String calendarId) async {
     await _loadSettings();
     return !_hidden.contains(calendarId);
@@ -76,14 +91,14 @@ class CalendarService {
 
   /// All calendars (empty without access). Used by settings.
   Future<List<CalendarInfo>> listCalendars() async {
-    if (!await ensureAccess()) return const [];
+    if (!_provider.isAvailable) return const [];
     return _provider.listCalendars();
   }
 
   /// Events overlapping [start, end) from the calendars the user has enabled.
   /// Empty without access.
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
-    if (!await ensureAccess()) return const [];
+    if (!_provider.isAvailable) return const [];
     await _loadSettings();
     final events = await _provider.listEvents(start, end);
     return events.where((e) => !_hidden.contains(e.calendarId)).toList();
@@ -107,6 +122,7 @@ class CalendarService {
     List<Attendee> attendees = const [],
   }) async {
     await _requireAccess();
+    calendarId ??= await defaultCalendarId();
     // Backends that can't store a guest list (iOS) get the people noted in
     // the description instead.
     final canInvite = _provider.canWriteAttendees;
@@ -135,10 +151,19 @@ class CalendarService {
     DateTime? start,
     DateTime? end,
     bool? isAllDay,
+    String? description,
+    String? location,
+    List<Attendee>? attendees,
   }) async {
     await _requireAccess();
     await _provider.updateEvent(event,
-        title: title, start: start, end: end, isAllDay: isAllDay);
+        title: title,
+        start: start,
+        end: end,
+        isAllDay: isAllDay,
+        description: description,
+        location: location,
+        attendees: attendees);
   }
 
   Future<void> deleteEvent(CalendarEvent event) async {

@@ -44,6 +44,9 @@ dependencies:
   file_picker: ^13.4.1
   pen_ink:
     path: packages/pen_ink
+  sqflite_common_ffi_web: ^1.2.2
+  http: ^1.6.0
+  xml: ^7.0.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

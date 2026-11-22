@@ -13,10 +13,12 @@ import 'ink_book.dart';
 import 'settings_page.dart';
 import 'package:pen_ink/pen_ink.dart';
 import 'theme_settings.dart';
+import 'zoom_gesture.dart';
 import 'storage/planner_store.dart';
 
 part 'event_composer.dart';
 part 'page_turn.dart';
+part 'year_spread.dart';
 
 Color get _deskColor => Palette.desk;
 Color get _paperColor => Palette.paper;
@@ -119,7 +121,7 @@ DateTime _mondayOf(DateTime d) =>
 String _key(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
-enum _ViewMode { week, month }
+enum _ViewMode { week, month, year }
 
 class WeekPlannerScreen extends StatefulWidget {
   const WeekPlannerScreen({super.key, required this.store, required this.notes, required this.dayColors});
@@ -139,7 +141,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   late DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
 
   final _calendar = CalendarService.instance;
-  late final bool _supported = _calendar.isAvailable;
+  // Can change at runtime when a CalDAV account is added in settings.
+  bool get _supported => _calendar.isAvailable;
 
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   bool _hasAccess = false;
@@ -177,9 +180,17 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   }
 
   /// First day shown and number of days, for the current view.
-  (DateTime, int) get _range => _mode == _ViewMode.week
-      ? (_monday, 7)
-      : (_month, DateTime(_month.year, _month.month + 1, 0).day);
+  (DateTime, int) get _range => switch (_mode) {
+        _ViewMode.week => (_monday, 7),
+        _ViewMode.month => (
+          _month,
+          DateTime(_month.year, _month.month + 1, 0).day
+        ),
+        _ViewMode.year => (
+          DateTime(_month.year),
+          DateTime(_month.year + 1).difference(DateTime(_month.year)).inDays
+        ),
+      };
 
   Future<void> _loadEvents({bool requestAccess = false}) async {
     if (!_supported) return;
@@ -265,6 +276,49 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     await _loadEvents();
   }
 
+  void _openWeekOf(DateTime d) =>
+      _setWeek(_mondayOf(d), half: d.weekday >= 5 ? 1 : 0);
+
+  /// Year view: a day with events lists them (each editable); an empty day
+  /// opens its week.
+  Future<void> _yearDayTap(DateTime d) async {
+    final events = _events[_key(d)] ?? const <CalendarEvent>[];
+    if (events.isEmpty) return _openWeekOf(d);
+    final picked = await _dayEventsSheet(context, d, events);
+    if (!mounted) return;
+    if (picked is CalendarEvent) {
+      await _editEvent(picked);
+    } else if (picked == true) {
+      _openWeekOf(d);
+    }
+  }
+
+  /// Opens the edit sheet for [event] and applies the result.
+  Future<void> _editEvent(CalendarEvent event) async {
+    final result = await _editEventSheet(context, event);
+    if (result == null || !mounted) return;
+    try {
+      if (result.delete) {
+        await _calendar.deleteEvent(event);
+      } else {
+        await _calendar.updateEvent(event,
+            title: result.title,
+            start: result.start,
+            end: result.end,
+            isAllDay: result.isAllDay,
+            description: result.description,
+            location: result.location,
+            attendees: result.attendees);
+      }
+      await _loadEvents();
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Could not change event: $err')));
+      }
+    }
+  }
+
   Future<void> _openSettings() async {
     Navigator.of(context).pop(); // close the drawer
     await Navigator.of(context).push(
@@ -299,6 +353,43 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     _loadEvents();
   }
 
+  void _setYear(int year) {
+    setState(() {
+      _mode = _ViewMode.year;
+      _month = DateTime(year, _month.month);
+      _events = {};
+    });
+    _loadEvents();
+  }
+
+  /// Pinch / Ctrl+scroll out: week -> month -> year.
+  void _zoomOut() {
+    switch (_mode) {
+      case _ViewMode.week:
+        _setMonth(DateTime(_monday.year, _monday.month, _monday.day + 3));
+      case _ViewMode.month:
+        _setYear(_month.year);
+      case _ViewMode.year:
+        break;
+    }
+  }
+
+  /// Pinch / Ctrl+scroll in: year -> month -> week.
+  void _zoomIn() {
+    switch (_mode) {
+      case _ViewMode.year:
+        _setMonth(_month);
+      case _ViewMode.month:
+        final now = DateTime.now();
+        final inMonth = now.year == _month.year && now.month == _month.month;
+        final day = inMonth ? now : _month;
+        _setWeek(_mondayOf(day),
+            half: _phone && inMonth && now.weekday >= 5 ? 1 : 0);
+      case _ViewMode.week:
+        break;
+    }
+  }
+
   /// Moves to another week with a page-turn animation.
   void _flipTo(DateTime monday) {
     if (_turning != null || monday == _monday) return;
@@ -322,7 +413,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
       ? _shiftPage(dir)
       : _mode == _ViewMode.week
       ? _flipTo(DateTime(_monday.year, _monday.month, _monday.day + 7 * dir))
-      : _setMonth(DateTime(_month.year, _month.month + dir));
+      : _mode == _ViewMode.month
+      ? _setMonth(DateTime(_month.year, _month.month + dir))
+      : _setYear(_month.year + dir);
 
   /// Phone: step one page at a time, crossing into the neighbouring week.
   void _shiftPage(int dir) {
@@ -336,7 +429,11 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   }
 
   void _goToToday() {
-    if (_mode != _ViewMode.week) return _setMonth(DateTime.now());
+    if (_mode == _ViewMode.month) return _setMonth(DateTime.now());
+    if (_mode == _ViewMode.year) {
+      _month = DateTime(DateTime.now().year, DateTime.now().month);
+      return _setYear(DateTime.now().year);
+    }
     final now = DateTime.now();
     if (_phone) {
       _setWeek(_mondayOf(now), half: now.weekday >= 5 ? 1 : 0);
@@ -350,6 +447,10 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     if (mode == _mode) return;
     if (mode == _ViewMode.week) {
       _setWeek(_monday);
+    } else if (mode == _ViewMode.year) {
+      _setYear(_mode == _ViewMode.month
+          ? _month.year
+          : DateTime(_monday.year, _monday.month, _monday.day + 3).year);
     } else {
       // Show the month containing the week currently open (by its Thursday).
       _setMonth(DateTime(_monday.year, _monday.month, _monday.day + 3));
@@ -357,6 +458,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   }
 
   String get _title {
+    if (_mode == _ViewMode.year) return '${_month.year}';
     if (_mode == _ViewMode.month) {
       return '${_monthNames[_month.month - 1]} ${_month.year}';
     }
@@ -391,6 +493,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                 isAllDay: isAllDay,
                 attendees: attendees),
         canInvite: true,
+        onEventTap: _editEvent,
       );
     }
     return Section(
@@ -431,10 +534,43 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                     : null,
                 showPen: _mode == _ViewMode.week,
               ),
-              if (_mode == _ViewMode.week) const _InkToolbar(),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 250),
+                child: _mode == _ViewMode.week
+                    ? const _InkToolbar()
+                    : const SizedBox(width: double.infinity),
+              ),
               const SizedBox(height: 12),
               Expanded(
-                child: _mode == _ViewMode.month
+                child: ZoomGesture(
+                  onZoomOut: _zoomOut,
+                  onZoomIn: _zoomIn,
+                  child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 380),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  layoutBuilder: (current, previous) => Stack(
+                    fit: StackFit.expand,
+                    children: [...previous, ?current],
+                  ),
+                  transitionBuilder: (child, anim) => FadeTransition(
+                    opacity: anim,
+                    child: ScaleTransition(
+                      scale: Tween(begin: 0.97, end: 1.0).animate(anim),
+                      child: child,
+                    ),
+                  ),
+                  child: KeyedSubtree(
+                    key: ValueKey(_mode),
+                    child: _mode == _ViewMode.year
+                    ? _YearSpread(
+                        year: _month.year,
+                        events: _events,
+                        dayColors: _dayColors,
+                        onDayTap: _yearDayTap,
+                        onMonthTap: _setMonth,
+                      )
+                    : _mode == _ViewMode.month
                     ? _MonthSpread(
                         month: _month,
                         events: _events,
@@ -444,6 +580,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                         onDayTap: (d) =>
                             _setWeek(_mondayOf(d), half: d.weekday >= 5 ? 1 : 0),
                         onDayStyle: _styleDay,
+                        onEventTap: _editEvent,
                       )
                     : GestureDetector(
                         // Swipe the book sideways to turn the page.
@@ -480,6 +617,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                     notes: _notes),
                               ),
                       ),
+                  ),
+                ),
+                ),
               ),
             ],
           ),
@@ -534,6 +674,14 @@ class _MenuDrawer extends StatelessWidget {
               selectedColor: _inkColor,
               selectedTileColor: Palette.selected,
               onTap: () => onSelectMode(_ViewMode.month),
+            ),
+            ListTile(
+              leading: Icon(Icons.calendar_month_outlined, color: _inkColor),
+              title: const Text('Year'),
+              selected: mode == _ViewMode.year,
+              selectedColor: _inkColor,
+              selectedTileColor: Palette.selected,
+              onTap: () => onSelectMode(_ViewMode.year),
             ),
             ListTile(
               leading: Icon(Icons.settings_outlined, color: _inkColor),
@@ -689,9 +837,13 @@ class Section {
     this.date,
     this.onCreateEvent,
     this.canInvite = false,
+    this.onEventTap,
   });
 
   final String storageKey, title;
+
+  /// Called when an event line is tapped, to edit it.
+  final ValueChanged<CalendarEvent>? onEventTap;
   final List<CalendarEvent> events;
   final String? dateLabel;
   final bool isToday, isWeekend;
@@ -888,7 +1040,12 @@ class _SectionView extends StatelessWidget {
                 Positioned.fill(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final e in shown) _EventLine(event: e),
+                  for (final e in shown)
+                    _EventLine(
+                        event: e,
+                        onTap: section.onEventTap == null
+                            ? null
+                            : () => section.onEventTap!(e)),
                   if (more > 0 && maxLines > 0)
                     _EventLine.more(count: more),
                   if (composer)
@@ -949,11 +1106,14 @@ class _SectionView extends StatelessWidget {
 
 /// One read-only calendar event, occupying exactly one ruled line.
 class _EventLine extends StatelessWidget {
-  const _EventLine({required CalendarEvent this.event}) : moreCount = 0;
+  const _EventLine({required CalendarEvent this.event, this.onTap})
+      : moreCount = 0;
   const _EventLine.more({required int count})
       : event = null,
+        onTap = null,
         moreCount = count;
 
+  final VoidCallback? onTap;
   final CalendarEvent? event;
   final int moreCount;
 
@@ -967,7 +1127,9 @@ class _EventLine extends StatelessWidget {
         : e.isAllDay
             ? 'All day'
             : '${_two(e.start.hour)}:${_two(e.start.minute)}';
-    return SizedBox(
+    return InkWell(
+      onTap: onTap,
+      child: SizedBox(
       height: _lineHeight,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -989,7 +1151,7 @@ class _EventLine extends StatelessWidget {
                 style: TextStyle(fontSize: 12, color: _mutedColor)),
         ],
       ),
-    );
+    ));
   }
 }
 
@@ -1022,8 +1184,10 @@ class _MonthSpread extends StatelessWidget {
     required this.dayColors,
     required this.onDayTap,
     required this.onDayStyle,
+    required this.onEventTap,
   });
 
+  final ValueChanged<CalendarEvent> onEventTap;
   final DateTime month;
   final Map<String, List<CalendarEvent>> events;
   final Notes notes;
@@ -1037,15 +1201,35 @@ class _MonthSpread extends StatelessWidget {
   Widget build(BuildContext context) {
     final days = DateTime(month.year, month.month + 1, 0).day;
 
+    final phone = MediaQuery.sizeOf(context).width < 600;
+
     Widget row(int day) {
       final date = DateTime(month.year, month.month, day);
-      return Expanded(
-        child: _DayRow(
-          date: date,
-          events: events[_key(date)] ?? const [],
-          color: dayColors[_key(date)],
-          onTap: () => onDayTap(date),
-          onLongPress: () => onDayStyle(date),
+      final child = _DayRow(
+        date: date,
+        events: events[_key(date)] ?? const [],
+        color: dayColors[_key(date)],
+        onTap: () => onDayTap(date),
+        onLongPress: () => onDayStyle(date),
+        onEventTap: onEventTap,
+        dense: phone,
+      );
+      return phone ? SizedBox(height: 30, child: child) : Expanded(child: child);
+    }
+
+    // Phone: one page, scrolling, instead of a cramped two-page spread.
+    if (phone) {
+      return _BookFrame(
+        child: ListView(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          children: [
+            for (var d = 1; d <= days; d++) row(d),
+            SizedBox(
+              height: 220,
+              child: _MonthNotes(
+                  storageKey: 'month-${_key(month)}', notes: notes),
+            ),
+          ],
         ),
       );
     }
@@ -1087,13 +1271,20 @@ class _DayRow extends StatelessWidget {
     required this.events,
     required this.onTap,
     required this.onLongPress,
+    required this.onEventTap,
     this.color,
+    this.dense = false,
   });
+
+  final ValueChanged<CalendarEvent> onEventTap;
 
   final DateTime date;
   final List<CalendarEvent> events;
   final VoidCallback onTap, onLongPress;
   final int? color;
+
+  /// Smaller type for phones.
+  final bool dense;
 
   static String _two(int n) => n.toString().padLeft(2, '0');
 
@@ -1120,50 +1311,59 @@ class _DayRow extends StatelessWidget {
         child: Row(
           children: [
             Container(
-              width: 26,
-              height: 22,
+              width: dense ? 22 : 24,
+              height: dense ? 18 : 20,
               alignment: Alignment.center,
               decoration: isToday
                   ? BoxDecoration(
                       color: _accentColor,
-                      borderRadius: BorderRadius.circular(11))
+                      borderRadius: BorderRadius.circular(10))
                   : null,
               child: Text('${date.day}',
                   style: TextStyle(
-                      fontSize: 14,
+                      fontSize: dense ? 11 : 12,
                       fontWeight: FontWeight.w300,
                       color: isToday ? _paperColor : textColor)),
             ),
             SizedBox(
-              width: 22,
+              width: dense ? 16 : 20,
               child: Text(_dayNames[date.weekday - 1][0],
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 10, color: _mutedColor)),
+                  style: TextStyle(fontSize: dense ? 9 : 10, color: _mutedColor)),
             ),
             const SizedBox(width: 6),
             Expanded(
-              child: Text.rich(
-                TextSpan(children: [
-                  for (var i = 0; i < events.length; i++) ...[
-                    if (i > 0)
-                      TextSpan(
-                          text: '  ·  ',
-                          style: TextStyle(color: _mutedColor)),
-                    if (!events[i].isAllDay)
-                      TextSpan(
-                          text:
-                              '${_two(events[i].start.hour)}:${_two(events[i].start.minute)} ',
-                          style: TextStyle(color: _mutedColor)),
-                    TextSpan(
-                        text: events[i].title.isEmpty
-                            ? '(No title)'
-                            : events[i].title),
-                  ],
-                ]),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: _inkColor),
-              ),
+              child: Row(children: [
+                for (var i = 0; i < events.length; i++) ...[
+                  if (i > 0)
+                    Text('  ·  ',
+                        style: TextStyle(
+                            fontSize: dense ? 10 : 11, color: _mutedColor)),
+                  Flexible(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => onEventTap(events[i]),
+                      child: Text.rich(
+                        TextSpan(children: [
+                          if (!events[i].isAllDay)
+                            TextSpan(
+                                text:
+                                    '${_two(events[i].start.hour)}:${_two(events[i].start.minute)} ',
+                                style: TextStyle(color: _mutedColor)),
+                          TextSpan(
+                              text: events[i].title.isEmpty
+                                  ? '(No title)'
+                                  : events[i].title),
+                        ]),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: dense ? 10 : 11, color: _inkColor),
+                      ),
+                    ),
+                  ),
+                ],
+              ]),
             ),
           ],
         ),

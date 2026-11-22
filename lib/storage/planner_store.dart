@@ -1,12 +1,16 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:io' show Directory;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 // ignore: unnecessary_import
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'web_factory_stub.dart'
+    if (dart.library.js_interop) 'web_factory_web.dart';
 
 /// Permanent local storage for the user's own planner data (notes and day
 /// colours), backed by SQLite. Device-calendar events are not stored here.
@@ -24,15 +28,20 @@ class PlannerStore {
       databaseFactory = databaseFactoryFfi;
       return PlannerStore._(await _openAt(path));
     }
+    if (kIsWeb) {
+      databaseFactory = webDatabaseFactory();
+      return PlannerStore._(await _openAt('planner.db'));
+    }
     final String dbPath;
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS) {
       dbPath = p.join(await getDatabasesPath(), 'planner.db');
     } else {
       // Desktop uses the FFI implementation of sqflite.
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
       final dir = await getApplicationSupportDirectory();
-      await dir.create(recursive: true);
+      await Directory(dir.path).create(recursive: true);
       dbPath = p.join(dir.path, 'planner.db');
     }
     return PlannerStore._(await _openAt(dbPath));

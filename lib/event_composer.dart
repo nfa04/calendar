@@ -158,16 +158,25 @@ class _EventComposerState extends State<_EventComposer> {
               ),
             ),
           ),
+          // On desktop/web a click outside the field unfocuses it, which would
+          // hide these buttons before the click lands. TextFieldTapRegion
+          // makes clicks on them count as "inside" the field.
           if (widget.canInvite && active)
-            _MiniButton(
-              icon: Icons.person_add_alt_outlined,
-              badge: _people.length,
-              tooltip: 'People',
-              onTap: _pickPeople,
+            TextFieldTapRegion(
+              child: _MiniButton(
+                icon: Icons.person_add_alt_outlined,
+                badge: _people.length,
+                tooltip: 'People',
+                onTap: _pickPeople,
+              ),
             ),
           if (_title.text.trim().isNotEmpty)
-            _MiniButton(
-                icon: Icons.check, tooltip: 'Add event', onTap: _canSave ? _submit : null),
+            TextFieldTapRegion(
+              child: _MiniButton(
+                  icon: Icons.check,
+                  tooltip: 'Add event',
+                  onTap: _canSave ? _submit : null),
+            ),
         ],
       ),
     );
@@ -431,4 +440,328 @@ class _PeopleSheetState extends State<_PeopleSheet> {
       ),
     );
   }
+}
+
+
+// --- Editing -----------------------------------------------------------------
+
+class _EventEdit {
+  const _EventEdit.delete()
+      : delete = true,
+        title = null,
+        start = null,
+        end = null,
+        isAllDay = null,
+        description = null,
+        location = null,
+        attendees = null;
+  const _EventEdit.save({
+    required String this.title,
+    this.start,
+    this.end,
+    this.isAllDay,
+    this.description,
+    this.location,
+    this.attendees,
+  }) : delete = false;
+
+  final bool delete;
+
+  /// Times are null when unchanged (so repeating CalDAV events, whose time
+  /// can't be edited, still accept a new title).
+  final String? title;
+  final DateTime? start, end;
+  final bool? isAllDay;
+
+  /// Null = unchanged; empty = cleared.
+  final String? description, location;
+  final List<Attendee>? attendees;
+}
+
+Future<_EventEdit?> _editEventSheet(BuildContext context, CalendarEvent event) {
+  return showModalBottomSheet<_EventEdit>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: _paperColor,
+    showDragHandle: true,
+    builder: (_) => _EditEventSheet(event: event),
+  );
+}
+
+class _EditEventSheet extends StatefulWidget {
+  const _EditEventSheet({required this.event});
+  final CalendarEvent event;
+
+  @override
+  State<_EditEventSheet> createState() => _EditEventSheetState();
+}
+
+class _EditEventSheetState extends State<_EditEventSheet> {
+  late final _title = TextEditingController(text: widget.event.title);
+  late final _location = TextEditingController(text: widget.event.location);
+  late final _notes = TextEditingController(text: widget.event.description);
+  late List<Attendee> _people = [...widget.event.attendees];
+  final _canInvite = CalendarService.instance.canWriteAttendees;
+  late bool _allDay = widget.event.isAllDay;
+  late DateTime _start = widget.event.start;
+  // For all-day events the stored end is the midnight after the last day;
+  // edit the last day itself.
+  late DateTime _end = widget.event.isAllDay
+      ? DateTime(widget.event.end.year, widget.event.end.month,
+          widget.event.end.day - 1)
+      : widget.event.end;
+  bool _confirmDelete = false;
+
+  @override
+  void dispose() {
+    _title.dispose();
+    _location.dispose();
+    _notes.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickPeople() async {
+    final picked = await _pickPeopleSheet(context, _people);
+    if (picked != null && mounted) setState(() => _people = picked);
+  }
+
+  static String _date(DateTime d) =>
+      '${_dayNames[d.weekday - 1].substring(0, 3)} ${d.day} '
+      '${_monthNames[d.month - 1].substring(0, 3)} ${d.year}';
+
+  Future<void> _pickDate(bool start) async {
+    final cur = start ? _start : _end;
+    final d = await showDatePicker(
+      context: context,
+      initialDate: cur,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (d == null) return;
+    setState(() {
+      final moved = DateTime(d.year, d.month, d.day, cur.hour, cur.minute);
+      if (start) {
+        // Keep the duration.
+        final len = _end.difference(_start);
+        _start = moved;
+        _end = moved.add(len);
+      } else {
+        _end = moved;
+      }
+    });
+  }
+
+  Future<void> _pickTime(bool start) async {
+    final cur = start ? _start : _end;
+    final t = await showTimePicker(
+        context: context,
+        initialTime: TimeOfDay(hour: cur.hour, minute: cur.minute));
+    if (t == null) return;
+    setState(() {
+      final moved = DateTime(cur.year, cur.month, cur.day, t.hour, t.minute);
+      if (start) {
+        final len = _end.difference(_start);
+        _start = moved;
+        _end = moved.add(len);
+      } else {
+        _end = moved;
+      }
+    });
+  }
+
+  void _save() {
+    final title = _title.text.trim();
+    if (title.isEmpty) return;
+    DateTime start, end;
+    if (_allDay) {
+      start = DateTime(_start.year, _start.month, _start.day);
+      var last = DateTime(_end.year, _end.month, _end.day);
+      if (last.isBefore(start)) last = start;
+      end = DateTime(last.year, last.month, last.day + 1);
+    } else {
+      start = _start;
+      end = _end.isAfter(_start) ? _end : _start.add(const Duration(hours: 1));
+    }
+    final o = widget.event;
+    final timeChanged =
+        start != o.start || end != o.end || _allDay != o.isAllDay;
+    final peopleChanged = _people.length != o.attendees.length ||
+        !_people.every(o.attendees.contains);
+    Navigator.pop(
+        context,
+        _EventEdit.save(
+          title: title,
+          start: timeChanged ? start : null,
+          end: timeChanged ? end : null,
+          isAllDay: timeChanged ? _allDay : null,
+          location: _location.text.trim() == (o.location ?? '')
+              ? null
+              : _location.text.trim(),
+          description:
+              _notes.text.trim() == (o.description ?? '') ? null : _notes.text.trim(),
+          attendees: peopleChanged ? _people : null,
+        ));
+  }
+
+  Widget _row(String label, DateTime v, bool start) => Row(children: [
+        SizedBox(
+            width: 52,
+            child: Text(label,
+                style: TextStyle(fontSize: 12, color: _mutedColor))),
+        TextButton(onPressed: () => _pickDate(start), child: Text(_date(v))),
+        if (!_allDay)
+          TextButton(onPressed: () => _pickTime(start), child: Text(_hm(TimeOfDay(hour: v.hour, minute: v.minute)))),
+      ]);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+          20, 0, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Edit event',
+                  style: TextStyle(fontSize: 16, color: _inkColor)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _title,
+                decoration:
+                    const InputDecoration(hintText: 'Title', isDense: true),
+                onSubmitted: (_) => _save(),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('All day'),
+                value: _allDay,
+                onChanged: (v) => setState(() => _allDay = v),
+              ),
+              _row('Starts', _start, true),
+              _row('Ends', _end, false),
+              TextField(
+                controller: _location,
+                decoration: const InputDecoration(
+                    hintText: 'Location',
+                    isDense: true,
+                    prefixIcon: Icon(Icons.place_outlined, size: 18)),
+              ),
+              const SizedBox(height: 4),
+              TextField(
+                controller: _notes,
+                minLines: 1,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                    hintText: 'Notes',
+                    isDense: true,
+                    prefixIcon: Icon(Icons.notes, size: 18)),
+              ),
+              if (_canInvite)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Row(children: [
+                    Expanded(
+                      child: Wrap(spacing: 8, runSpacing: 4, children: [
+                        for (final p in _people)
+                          InputChip(
+                            label: Text(p.name ?? p.email),
+                            backgroundColor: _paperColor,
+                            onDeleted: () => setState(() => _people.remove(p)),
+                          ),
+                        if (_people.isEmpty)
+                          Text('No guests',
+                              style:
+                                  TextStyle(fontSize: 12, color: _mutedColor)),
+                      ]),
+                    ),
+                    IconButton(
+                        tooltip: 'Guests',
+                        icon: const Icon(Icons.person_add_alt_outlined),
+                        onPressed: _pickPeople),
+                  ]),
+                ),
+              const SizedBox(height: 8),
+              Row(children: [
+                if (_confirmDelete) ...[
+                  TextButton(
+                    style: TextButton.styleFrom(
+                        foregroundColor: Theme.of(context).colorScheme.error),
+                    onPressed: () =>
+                        Navigator.pop(context, const _EventEdit.delete()),
+                    child: const Text('Really delete'),
+                  ),
+                  TextButton(
+                      onPressed: () => setState(() => _confirmDelete = false),
+                      child: const Text('Keep')),
+                ] else
+                  TextButton(
+                    onPressed: () => setState(() => _confirmDelete = true),
+                    child: const Text('Delete'),
+                  ),
+                const Spacer(),
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Cancel')),
+                TextButton(onPressed: _save, child: const Text('Save')),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// The events of one day, each tappable to edit. Pops the chosen
+/// [CalendarEvent], `true` for "open the week", or null.
+Future<Object?> _dayEventsSheet(
+    BuildContext context, DateTime date, List<CalendarEvent> events) {
+  return showModalBottomSheet<Object>(
+    context: context,
+    backgroundColor: _paperColor,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+                '${_dayNames[date.weekday - 1]}, ${_monthNames[date.month - 1]} ${date.day}',
+                style: TextStyle(fontSize: 16, color: _inkColor)),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView(shrinkWrap: true, children: [
+                for (final e in events)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: SizedBox(
+                      width: 48,
+                      child: Text(
+                          e.isAllDay ? 'All day' : _hm(TimeOfDay.fromDateTime(e.start)),
+                          style: TextStyle(fontSize: 12, color: _mutedColor)),
+                    ),
+                    title: Text(e.title.isEmpty ? '(No title)' : e.title),
+                    trailing: const Icon(Icons.edit_outlined, size: 16),
+                    onTap: () => Navigator.pop(ctx, e),
+                  ),
+              ]),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Open week')),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

@@ -63,6 +63,11 @@ class DeviceCalendarProvider implements CalendarProvider {
           isAllDay: e.isAllDay,
           description: e.description,
           location: e.location,
+          attendees: [
+            for (final a in e.attendees ?? const <plugin.Attendee>[])
+              if ((a.emailAddress ?? '').isNotEmpty)
+                Attendee(email: a.emailAddress!, name: a.name),
+          ],
         ),
     ];
   }
@@ -101,6 +106,9 @@ class DeviceCalendarProvider implements CalendarProvider {
     DateTime? start,
     DateTime? end,
     bool? isAllDay,
+    String? description,
+    String? location,
+    List<Attendee>? attendees,
   }) =>
       _plugin.updateEvent(
         instanceId: event.id,
@@ -108,7 +116,26 @@ class DeviceCalendarProvider implements CalendarProvider {
         startDate: start,
         endDate: end,
         isAllDay: isAllDay,
+        description: _patch(description),
+        location: _patch(location),
+        android: canWriteAttendees && attendees != null
+            ? plugin.EventUpdateOptionsAndroid(
+                attendees: attendees.isEmpty
+                    ? const plugin.Patch.clear()
+                    : plugin.Patch.set([
+                        for (final a in attendees)
+                          plugin.AttendeeWriteAndroid(
+                              email: a.email, name: a.name),
+                      ]))
+            : null,
       );
+
+  /// null = leave alone, empty = clear, otherwise set.
+  static plugin.Patch<String>? _patch(String? v) => v == null
+      ? null
+      : v.isEmpty
+          ? const plugin.Patch.clear()
+          : plugin.Patch.set(v);
 
   @override
   Future<void> deleteEvent(CalendarEvent event) =>

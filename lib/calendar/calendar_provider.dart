@@ -37,13 +37,19 @@ abstract class CalendarProvider {
     List<Attendee> attendees = const [],
   });
 
-  /// Updates the given fields; null leaves a field unchanged.
+  /// Updates the given fields; null leaves a field unchanged. For
+  /// [description] and [location] an empty string clears the field.
+  /// [attendees] replaces the whole guest list (ignored where
+  /// [canWriteAttendees] is false).
   Future<void> updateEvent(
     CalendarEvent event, {
     String? title,
     DateTime? start,
     DateTime? end,
     bool? isAllDay,
+    String? description,
+    String? location,
+    List<Attendee>? attendees,
   });
 
   Future<void> deleteEvent(CalendarEvent event);

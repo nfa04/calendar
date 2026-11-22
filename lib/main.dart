@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'calendar/caldav_provider.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
 import 'storage/planner_store.dart';
@@ -11,6 +12,7 @@ Future<void> main() async {
   final store = await PlannerStore.open();
   final notes = Notes(store, await store.loadNotes());
   final dayColors = await store.loadDayColors();
+  await CalDavProvider.instance.load();
   await FontSettings.instance.load();
   await ThemeSettings.instance.load();
   await InkSettings.instance.load();

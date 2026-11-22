@@ -1,0 +1,442 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xml/xml.dart';
+
+import 'calendar_provider.dart';
+import 'ical.dart';
+import 'models.dart';
+
+/// Where and how to reach a CalDAV server.
+class CalDavConfig {
+  const CalDavConfig(
+      {required this.url, required this.username, required this.password});
+  final String url, username, password;
+}
+
+/// CalDAV (RFC 4791) backend: Nextcloud, Radicale, Baikal, Fastmail, iCloud…
+/// Uses HTTP Basic auth, so with providers that require it use an app
+/// password. Event and calendar ids are `caldav:` + the absolute URL.
+class CalDavProvider implements CalendarProvider {
+  CalDavProvider({http.Client? client}) : _client = client ?? http.Client();
+
+  static final CalDavProvider instance = CalDavProvider();
+  static const idPrefix = 'caldav:';
+  static bool owns(String id) => id.startsWith(idPrefix);
+
+  final http.Client _client;
+  CalDavConfig? _config;
+  List<CalendarInfo>? _calendars;
+  DateTime? _calendarsAt;
+
+  CalDavConfig? get config => _config;
+  bool get configured => _config != null;
+
+  // --- Settings storage ------------------------------------------------------
+  // Kept in SharedPreferences (plain text in the app's private storage).
+
+  static const _kUrl = 'caldav_url', _kUser = 'caldav_user', _kPass = 'caldav_pass';
+
+  Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    final url = p.getString(_kUrl);
+    _config = url == null || url.isEmpty
+        ? null
+        : CalDavConfig(
+            url: url,
+            username: p.getString(_kUser) ?? '',
+            password: p.getString(_kPass) ?? '');
+    _calendars = null;
+  }
+
+  /// Saves the account (or removes it with null).
+  Future<void> save(CalDavConfig? c) async {
+    final p = await SharedPreferences.getInstance();
+    if (c == null) {
+      await p.remove(_kUrl);
+      await p.remove(_kUser);
+      await p.remove(_kPass);
+    } else {
+      await p.setString(_kUrl, c.url);
+      await p.setString(_kUser, c.username);
+      await p.setString(_kPass, c.password);
+    }
+    _config = c;
+    _calendars = null;
+  }
+
+  /// Connects with [c] and returns the calendars found; throws
+  /// [CalendarException] with a readable reason on failure.
+  Future<List<CalendarInfo>> test(CalDavConfig c) => _discover(c);
+
+  // --- CalendarProvider ------------------------------------------------------
+
+  @override
+  bool get isAvailable => configured;
+  @override
+  bool get canWriteAttendees => true;
+  @override
+  Future<bool> hasAccess() async => configured;
+  @override
+  Future<bool> requestAccess() async => configured;
+
+  @override
+  Future<List<CalendarInfo>> listCalendars() async {
+    final c = _need();
+    final cached = _calendars;
+    if (cached != null &&
+        DateTime.now().difference(_calendarsAt!) < const Duration(minutes: 10)) {
+      return cached;
+    }
+    final found = await _discover(c);
+    _calendars = found;
+    _calendarsAt = DateTime.now();
+    return found;
+  }
+
+  @override
+  Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
+    final c = _need();
+    final calendars = await listCalendars();
+    final lists = await Future.wait([
+      for (final cal in calendars) _eventsIn(c, cal, start, end),
+    ]);
+    return [for (final l in lists) ...l];
+  }
+
+  Future<List<CalendarEvent>> _eventsIn(
+      CalDavConfig c, CalendarInfo cal, DateTime start, DateTime end) async {
+    final href = cal.id.substring(idPrefix.length);
+    String body(bool expand) => '''<?xml version="1.0" encoding="utf-8"?>
+<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:prop><d:getetag/><c:calendar-data>${expand ? '<c:expand start="${formatUtc(start)}" end="${formatUtc(end)}"/>' : ''}</c:calendar-data></d:prop>
+  <c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT">
+    <c:time-range start="${formatUtc(start)}" end="${formatUtc(end)}"/>
+  </c:comp-filter></c:comp-filter></c:filter>
+</c:calendar-query>''';
+    try {
+      var r = await _send(c, 'REPORT', Uri.parse(href),
+          depth: '1', body: body(true));
+      // Servers without expand support: ask for the raw events instead.
+      if (r.statusCode >= 400 && r.statusCode != 401 && r.statusCode != 403) {
+        r = await _send(c, 'REPORT', Uri.parse(href),
+            depth: '1', body: body(false));
+      }
+      if (r.statusCode != 207) return const [];
+      final out = <CalendarEvent>[];
+      for (final resp in _responses(r.body)) {
+        final data = _text(resp, 'calendar-data');
+        if (data == null) continue;
+        final resHref = _text(resp, 'href');
+        if (resHref == null) continue;
+        final id = idPrefix + Uri.parse(href).resolve(resHref).toString();
+        out.addAll(parseEvents(data, id: id, calendarId: cal.id));
+      }
+      return out;
+    } on CalendarException {
+      rethrow;
+    } catch (e) {
+      debugPrint('CalDAV: could not read ${cal.name}: $e');
+      return const [];
+    }
+  }
+
+  @override
+  Future<String> createEvent({
+    required String title,
+    required DateTime start,
+    required DateTime end,
+    bool isAllDay = false,
+    String? description,
+    String? location,
+    String? calendarId,
+    List<Attendee> attendees = const [],
+  }) async {
+    final c = _need();
+    final calendars = await listCalendars();
+    final cal = calendars.firstWhere(
+      (x) => x.id == calendarId,
+      orElse: () => calendars.firstWhere((x) => !x.readOnly,
+          orElse: () => throw const CalendarException(
+              'No writable CalDAV calendar was found.')),
+    );
+    final uid = '${_random()}@org.nfa04.calendar';
+    final base = Uri.parse(cal.id.substring(idPrefix.length));
+    final url = base.resolve('${base.path.endsWith('/') ? '' : '${base.pathSegments.last}/'}$uid.ics');
+    final r = await _send(c, 'PUT', url,
+        headers: {'Content-Type': 'text/calendar; charset=utf-8', 'If-None-Match': '*'},
+        body: buildEvent(
+            uid: uid,
+            title: title,
+            start: start,
+            end: end,
+            isAllDay: isAllDay,
+            description: description,
+            location: location,
+            attendees: attendees));
+    _check(r, 'create the event');
+    return idPrefix + url.toString();
+  }
+
+  @override
+  Future<void> updateEvent(
+    CalendarEvent event, {
+    String? title,
+    DateTime? start,
+    DateTime? end,
+    bool? isAllDay,
+    String? description,
+    String? location,
+    List<Attendee>? attendees,
+  }) async {
+    final c = _need();
+    final url = Uri.parse(event.id.substring(idPrefix.length));
+    final got = await _send(c, 'GET', url);
+    _check(got, 'read the event');
+    final updated = applyEdits(utf8.decode(got.bodyBytes),
+        title: title,
+        start: start,
+        end: end,
+        isAllDay: isAllDay,
+        description: description,
+        location: location,
+        attendees: attendees);
+    final etag = got.headers['etag'];
+    final r = await _send(c, 'PUT', url,
+        headers: {
+          'Content-Type': 'text/calendar; charset=utf-8',
+          'If-Match': ?etag,
+        },
+        body: updated);
+    if (r.statusCode == 412) {
+      throw const CalendarException(
+          'The event was changed elsewhere. Reload and try again.');
+    }
+    _check(r, 'save the event');
+  }
+
+  @override
+  Future<void> deleteEvent(CalendarEvent event) async {
+    final c = _need();
+    final url = Uri.parse(event.id.substring(idPrefix.length));
+    final got = await _send(c, 'GET', url);
+    _check(got, 'read the event');
+    if (isRecurring(utf8.decode(got.bodyBytes))) {
+      throw const CalendarException(
+          "Deleting a repeating event isn't supported here; it would remove every occurrence.");
+    }
+    final r = await _send(c, 'DELETE', url);
+    if (r.statusCode != 404) _check(r, 'delete the event');
+  }
+
+  // --- Discovery -------------------------------------------------------------
+
+  Future<List<CalendarInfo>> _discover(CalDavConfig c) async {
+    var start = Uri.tryParse(c.url.trim());
+    if (start == null || !start.hasScheme || start.host.isEmpty) {
+      throw const CalendarException('Enter the full server address, https://…');
+    }
+
+    Future<XmlElement?> props(Uri url, String depth, String body) async {
+      final r = await _send(c, 'PROPFIND', url, depth: depth, body: '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>$body</d:prop></d:propfind>''');
+      if (r.statusCode == 401 || r.statusCode == 403) {
+        throw const CalendarException('Wrong username or password.');
+      }
+      if (r.statusCode != 207) return null;
+      final rs = _responses(r.body);
+      return rs.isEmpty ? null : rs.first;
+    }
+
+    // 1. The address may already be a calendar, a calendar home, or a user's
+    //    principal; ask it for everything useful at once.
+    var first = await props(start, '0',
+        '<d:resourcetype/><d:current-user-principal/><c:calendar-home-set/>');
+    if (first == null) {
+      // Common entry point when only the host is known.
+      final wk = start.replace(path: '/.well-known/caldav', query: '');
+      first = await props(wk, '0',
+          '<d:resourcetype/><d:current-user-principal/><c:calendar-home-set/>');
+      if (first != null) start = wk;
+    }
+    if (first == null) {
+      throw const CalendarException(
+          'The server did not answer like a CalDAV server. Check the address.');
+    }
+    if (_isCalendar(first)) {
+      return [_info(first, start)].whereType<CalendarInfo>().toList();
+    }
+
+    Uri home;
+    final homeHref = _nested(first, 'calendar-home-set');
+    if (homeHref != null) {
+      home = start.resolve(homeHref);
+    } else {
+      final principal = _nested(first, 'current-user-principal');
+      if (principal == null) {
+        home = start; // treat the address itself as the calendar home
+      } else {
+        final p = start.resolve(principal);
+        final pr = await props(p, '0', '<c:calendar-home-set/>');
+        final h = pr == null ? null : _nested(pr, 'calendar-home-set');
+        home = h == null ? p : p.resolve(h);
+      }
+    }
+
+    // 2. The calendars in the home.
+    final r = await _send(c, 'PROPFIND', home, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>
+<d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>
+</d:prop></d:propfind>''');
+    if (r.statusCode == 401 || r.statusCode == 403) {
+      throw const CalendarException('Wrong username or password.');
+    }
+    if (r.statusCode != 207) {
+      throw CalendarException('The server refused the request (${r.statusCode}).');
+    }
+    final found = [
+      for (final resp in _responses(r.body))
+        if (_isCalendar(resp)) _info(resp, home),
+    ].whereType<CalendarInfo>().toList();
+    if (found.isEmpty) {
+      throw const CalendarException('No calendars were found on this account.');
+    }
+    return found;
+  }
+
+  bool _isCalendar(XmlElement resp) {
+    final rt = resp.descendants
+        .whereType<XmlElement>()
+        .where((e) => e.name.local == 'resourcetype')
+        .firstOrNull;
+    return rt != null &&
+        rt.children.whereType<XmlElement>().any((e) => e.name.local == 'calendar');
+  }
+
+  CalendarInfo? _info(XmlElement resp, Uri base) {
+    final comps = resp.descendants
+        .whereType<XmlElement>()
+        .where((e) => e.name.local == 'comp')
+        .map((e) => e.getAttribute('name')?.toUpperCase())
+        .toList();
+    if (comps.isNotEmpty && !comps.contains('VEVENT')) return null; // tasks only
+    final href = _text(resp, 'href');
+    if (href == null) return null;
+    final url = base.resolve(href).toString();
+    final privileges = resp.descendants
+        .whereType<XmlElement>()
+        .where((e) => e.name.local == 'current-user-privilege-set')
+        .firstOrNull
+        ?.descendants
+        .whereType<XmlElement>()
+        .map((e) => e.name.local)
+        .toSet();
+    final canWrite = privileges == null ||
+        privileges.any((p) => const {'write', 'write-content', 'all', 'bind'}.contains(p));
+    final color = _text(resp, 'calendar-color');
+    return CalendarInfo(
+      id: idPrefix + url,
+      name: _text(resp, 'displayname') ??
+          Uri.parse(url).pathSegments.where((s) => s.isNotEmpty).lastOrNull ??
+          'Calendar',
+      colorHex: color == null || color.length < 7 ? null : color.substring(0, 7),
+      accountName: _config?.username.isNotEmpty == true
+          ? _config!.username
+          : Uri.parse(url).host,
+      readOnly: !canWrite,
+    );
+  }
+
+  // --- HTTP / XML helpers ----------------------------------------------------
+
+  CalDavConfig _need() =>
+      _config ?? (throw const CalendarException('No CalDAV account is set up.'));
+
+  Future<http.Response> _send(
+    CalDavConfig c,
+    String method,
+    Uri url, {
+    String? depth,
+    String? body,
+    Map<String, String> headers = const {},
+  }) async {
+    var target = url;
+    for (var hop = 0; hop < 5; hop++) {
+      final req = http.Request(method, target)..followRedirects = false;
+      req.headers.addAll({
+        'Authorization':
+            'Basic ${base64.encode(utf8.encode('${c.username}:${c.password}'))}',
+        if (body != null && !headers.containsKey('Content-Type'))
+          'Content-Type': 'application/xml; charset=utf-8',
+        'Depth': ?depth,
+        ...headers,
+      });
+      if (body != null) req.body = body;
+      final http.Response r;
+      try {
+        r = await http.Response.fromStream(
+            await _client.send(req).timeout(const Duration(seconds: 30)));
+      } on CalendarException {
+        rethrow;
+      } catch (e) {
+        throw CalendarException('Could not reach the server: $e');
+      }
+      if ({301, 302, 307, 308}.contains(r.statusCode) &&
+          r.headers['location'] != null) {
+        target = target.resolve(r.headers['location']!);
+        continue;
+      }
+      return r;
+    }
+    throw const CalendarException('Too many redirects.');
+  }
+
+  void _check(http.Response r, String what) {
+    if (r.statusCode >= 200 && r.statusCode < 300) return;
+    if (r.statusCode == 401 || r.statusCode == 403) {
+      throw CalendarException(
+          'Not allowed to $what (${r.statusCode}). Is the calendar read-only?');
+    }
+    throw CalendarException('Could not $what (server said ${r.statusCode}).');
+  }
+
+  List<XmlElement> _responses(String body) {
+    try {
+      return XmlDocument.parse(body)
+          .descendants
+          .whereType<XmlElement>()
+          .where((e) => e.name.local == 'response')
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Text of the first descendant called [name].
+  String? _text(XmlElement e, String name) {
+    final found =
+        e.descendants.whereType<XmlElement>().where((x) => x.name.local == name);
+    if (found.isEmpty) return null;
+    final t = found.first.innerText.trim();
+    return t.isEmpty ? null : t;
+  }
+
+  /// The href inside the first descendant called [name].
+  String? _nested(XmlElement e, String name) {
+    final outer =
+        e.descendants.whereType<XmlElement>().where((x) => x.name.local == name);
+    if (outer.isEmpty) return null;
+    final h = outer.first.descendants
+        .whereType<XmlElement>()
+        .where((x) => x.name.local == 'href');
+    return h.isEmpty ? null : h.first.innerText.trim();
+  }
+
+  static String _random() {
+    final r = Random.secure();
+    return List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+}

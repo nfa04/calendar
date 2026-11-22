@@ -48,6 +48,9 @@ class UnsupportedCalendarProvider implements CalendarProvider {
     DateTime? start,
     DateTime? end,
     bool? isAllDay,
+    String? description,
+    String? location,
+    List<Attendee>? attendees,
   }) async =>
       throw _error;
 

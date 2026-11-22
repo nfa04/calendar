@@ -44,6 +44,7 @@ class CalendarEvent {
     this.isAllDay = false,
     this.description,
     this.location,
+    this.attendees = const [],
   });
 
   /// Opaque, provider-specific id identifying this event (or occurrence of a
@@ -56,6 +57,7 @@ class CalendarEvent {
   final DateTime start, end;
   final bool isAllDay;
   final String? description, location;
+  final List<Attendee> attendees;
 }
 
 /// Thrown by providers/services for failures a UI should show to the user
