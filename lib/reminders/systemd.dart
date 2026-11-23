@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -7,36 +8,54 @@ import 'package:path_provider/path_provider.dart';
 import '../l10n.dart';
 import 'delivery.dart';
 import 'plan.dart';
+import 'reminders.dart';
 
 /// Linux: each reminder is a transient systemd user timer that runs
 /// `notify-send` at its time, so reminders come with the app closed (until
 /// the session ends; what was lost then is caught up on the next start).
 ///
-/// After sending, the timer touches a marker file named by the reminder's
-/// id, which tells a shown reminder from one lost with the session.
+/// The timer touches a marker file named by the reminder's id as it shows
+/// it, which tells a shown reminder from one lost with the session.
+///
+/// Where notify-send can wait for a click (0.7.10 on), the timer waits, and
+/// a tapped reminder starts the app (or shows the running one, which is
+/// single-instance) with `--open-day=` its day.
 class SystemdScheduler implements ReminderDelivery {
-  SystemdScheduler._(this._markers);
+  SystemdScheduler._(this._markers, this._app, this._onTap);
 
-  /// For tests: markers kept in [markers].
+  /// For tests: markers kept in [markers]; a tap runs [app] (none: taps do
+  /// nothing).
   @visibleForTesting
-  SystemdScheduler.at(Directory markers) : this._(markers);
+  SystemdScheduler.at(Directory markers,
+      {String? app, void Function(String? payload)? onTap})
+      : this._(markers, app, onTap);
 
   static const _prefix = 'nfa04-calendar-reminder-';
   final Directory _markers;
 
+  /// The program a tapped reminder starts, if taps can be told.
+  final String? _app;
+
+  /// Gets the day of a reminder the running app showed and that was tapped.
+  final void Function(String? payload)? _onTap;
+
   /// A scheduler when this is Linux with a systemd user session and
-  /// notify-send (not in a sandbox without them, say), else null.
-  static Future<SystemdScheduler?> detect() async {
+  /// notify-send (not in a sandbox without them, say), else null. [onTap]
+  /// gets the day of a reminder tapped while the app runs.
+  static Future<SystemdScheduler?> detect(
+      {void Function(String? payload)? onTap}) async {
     if (kIsWeb || !Platform.isLinux) return null;
     try {
       final session = await Process.run('systemctl', ['--user', 'show-environment']);
       if (session.exitCode != 0) return null;
-      final notify = await Process.run('notify-send', ['--version']);
+      final notify = await Process.run('notify-send', ['--help']);
       if (notify.exitCode != 0) return null;
+      final canWait = '${notify.stdout}'.contains('--action');
       final dir = Directory(
           p.join((await getApplicationSupportDirectory()).path, 'reminders-shown'));
       await dir.create(recursive: true);
-      return SystemdScheduler._(dir);
+      return SystemdScheduler._(
+          dir, canWait ? Platform.resolvedExecutable : null, onTap);
     } catch (e) {
       return null; // A command is missing.
     }
@@ -66,9 +85,20 @@ class SystemdScheduler implements ReminderDelivery {
 
   @override
   Future<void> show(DueReminder r) async {
-    await Process.run('notify-send', _notifyArgs(r));
     await File(p.join(_markers.path, '${r.id}')).create();
+    if (_app == null) {
+      await Process.run('notify-send', _notifyArgs(r));
+      return;
+    }
+    // Waits for the click without holding up the caller.
+    final shown = await Process.start('notify-send', [_openAction, ..._notifyArgs(r)]);
+    unawaited(shown.stdout.transform(systemEncoding.decoder).join().then((out) {
+      if (out.trim() == 'default') _onTap?.call(r.payload);
+    }));
   }
+
+  /// Clicking the notification itself is its "default" action.
+  String get _openAction => '--action=default=${tr('Open')}';
 
   @override
   Future<void> test(DueReminder r) =>
@@ -91,6 +121,14 @@ class SystemdScheduler implements ReminderDelivery {
     final when = '${at.year}-${two(at.month)}-${two(at.day)} '
         '${two(at.hour)}:${two(at.minute)}:${two(at.second)} UTC';
     final marker = p.join(_markers.path, '${r.id}');
+    final app = _app;
+    final command = app == null
+        ? ['notify-send', ..._notifyArgs(r)]
+        : [
+            '/bin/sh', '-c', _tapScript, 'sh', //
+            marker, _openAction, app, Reminders.openDayArgument + r.payload,
+            ..._notifyArgs(r),
+          ];
     final result = await Process.run('systemd-run', [
       '--user',
       '--quiet',
@@ -98,18 +136,31 @@ class SystemdScheduler implements ReminderDelivery {
       '--unit=$unit',
       '--on-calendar=$when',
       '--timer-property=AccuracySec=1s',
-      // The marker only once the notification went out.
-      '--property=Type=oneshot',
-      '--property=ExecStartPost=touch "${_quoted(marker)}"',
+      if (app == null) ...[
+        // The marker only once the notification went out.
+        '--property=Type=oneshot',
+        '--property=ExecStartPost=touch "${_quoted(marker)}"',
+      ] else
+        // Runs as long as the notification waits for a click.
+        '--property=Type=exec',
       '--',
-      'notify-send',
       // systemd expands ${VAR} in the command; "$$" is a plain "$".
-      for (final a in _notifyArgs(r)) a.replaceAll(r'$', r'$$'),
+      for (final a in command) a.replaceAll(r'$', r'$$'),
     ]);
     if (result.exitCode != 0) {
       debugPrint('Reminder timer not started: ${result.stderr}');
     }
   }
+
+  /// Marks the reminder shown, shows it, and starts the app if it is
+  /// clicked. Arguments: marker, open action, app, its argument, then
+  /// notify-send's.
+  static const _tapScript = r'''
+marker=$1 action=$2 app=$3 day=$4
+shift 4
+touch "$marker"
+if [ "$(notify-send "$action" "$@")" = default ]; then exec "$app" "$day"; fi
+''';
 
   static String _quoted(String s) => s
       .replaceAll(r'\', r'\\')

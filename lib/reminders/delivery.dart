@@ -72,16 +72,25 @@ class NotificationPlugin {
             onDidReceiveNotificationResponse: (r) => onTap(r.payload),
           ) ??
           false;
-      if (_usable) {
-        final launch = await plugin.getNotificationAppLaunchDetails();
-        if (launch?.didNotificationLaunchApp ?? false) {
-          onTap(launch!.notificationResponse?.payload);
-        }
-      }
     } catch (e) {
       debugPrint('Notifications unavailable: $e');
     }
+    if (_usable) await _openedFrom(onTap);
     return _usable;
+  }
+
+  /// Passes on the notification the app was opened from, if any. Linux
+  /// can't tell (notifications there don't launch the app).
+  Future<void> _openedFrom(void Function(String? payload) onTap) async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.linux) return;
+    try {
+      final launch = await plugin.getNotificationAppLaunchDetails();
+      if (launch?.didNotificationLaunchApp ?? false) {
+        onTap(launch!.notificationResponse?.payload);
+      }
+    } on UnimplementedError {
+      // Not on this platform: the app just opens normally.
+    }
   }
 
   /// Asks to show notifications where that needs asking; returns whether

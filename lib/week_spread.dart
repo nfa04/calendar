@@ -171,6 +171,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     duration: const Duration(milliseconds: 600),
   );
   _Turn? _turning;
+  DateTime _turnStarted = DateTime.now();
   // Size of the area the book is drawn in, measured while building.
   Size _bookArea = const Size(1000, 700);
   // The view the turn belongs to; zooming away from it drops the turn.
@@ -186,16 +187,21 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     SyncEngine.instance.applied.addListener(_synced);
     CalendarOutbox.instance.sent.addListener(_outboxSent);
     Reminders.instance.opened.addListener(_reminderOpened);
+    _detailsOpen.addListener(_reminderOpened);
     SyncEngine.instance.syncNow();
     // The app may have been opened from a reminder before this page was up.
     WidgetsBinding.instance.addPostFrameCallback((_) => _reminderOpened());
   }
 
-  /// A reminder notification was tapped: open the week of its event.
+  /// A reminder notification was tapped: open the week of its event, over
+  /// whatever else is open (settings, say). An event being edited stays,
+  /// though; the week opens once it is closed.
   void _reminderOpened() {
     final d = Reminders.instance.opened.value;
-    if (d == null || !mounted) return;
+    if (d == null || !mounted || _detailsOpen.value > 0) return;
     Reminders.instance.opened.value = null;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _scaffoldKey.currentState?.closeDrawer();
     _setWeek(_mondayOf(d));
   }
 
@@ -241,6 +247,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     SyncEngine.instance.applied.removeListener(_synced);
     CalendarOutbox.instance.sent.removeListener(_outboxSent);
     Reminders.instance.opened.removeListener(_reminderOpened);
+    _detailsOpen.removeListener(_reminderOpened);
     _soon?.cancel();
     _turnCtl.dispose();
     _titleFade.dispose();
@@ -658,7 +665,16 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   /// Runs [change] (which moves to another week, month or year), curling the
   /// page over when the effect is on and the screen shows two pages.
   void _turnWith(int dir, VoidCallback change) {
+    // A turn that has run far past its length is stuck (say its photo never
+    // came back): drop it rather than refuse every turn after it.
+    if (_turning != null &&
+        DateTime.now().difference(_turnStarted) > const Duration(seconds: 4)) {
+      _turnCtl.stop();
+      _turning = null;
+      _titleFade.value = null;
+    }
     if (_turning != null) return;
+    _turnStarted = DateTime.now();
     PaperSounds.instance.pageTurn();
     final old = EffectsSettings.instance.pageTurn ? _currentPages() : null;
     final from = _title;

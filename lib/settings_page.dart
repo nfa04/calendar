@@ -1126,7 +1126,10 @@ class _RemindersSectionState extends State<_RemindersSection> {
                   'or you will be reminded twice.'),
               d.firesWhenClosed
                   ? tr('On this device reminders from this app come even when it is closed.')
-                  : tr('On this device reminders from this app only come while it is open.'),
+                  : Reminders.instance.runsInBackground
+                      ? tr('On this device the app keeps running in the background '
+                          'when you close its window, so its reminders still come.')
+                      : tr('On this device reminders from this app only come while it is open.'),
             ].join(' '),
             style: Theme.of(context).textTheme.bodySmall,
           ),

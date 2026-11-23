@@ -385,6 +385,8 @@ const deStrings = <String, String>{
           'sonst wirst du doppelt erinnert.',
   'On this device reminders from this app come even when it is closed.':
       'Auf diesem Gerät kommen Erinnerungen dieser App auch, wenn sie geschlossen ist.',
+  'On this device the app keeps running in the background when you close its window, so its reminders still come.': 'Auf diesem Gerät läuft die App im Hintergrund weiter, wenn du ihr Fenster schliesst, damit ihre Erinnerungen trotzdem kommen.',
+  'To remind you of events when its window is closed': 'Um dich an Termine zu erinnern, wenn ihr Fenster geschlossen ist',
   'On this device reminders from this app only come while it is open.':
       'Auf diesem Gerät kommen Erinnerungen dieser App nur, solange sie offen ist.',
   'This app': 'Diese App',

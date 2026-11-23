@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:ui' show DartPluginRegistrant, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
@@ -124,6 +126,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     CalendarService.onEventsChanged = changed;
     _hourly = Timer.periodic(const Duration(hours: 1), (_) => changed());
     if (await enabled()) await _registerTask();
+    await _keepRunningIfReminding();
     changed();
   }
 
@@ -144,6 +147,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     } else if (_mobile) {
       await Workmanager().cancelByUniqueName(taskName);
     }
+    await _keepRunningIfReminding();
     await reschedule();
     return allowed;
   }
@@ -250,8 +254,8 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   Future<ReminderDelivery?> _deliveryHere() => _setUp ??= () async {
         final n = NotificationPlugin.instance;
         final usable = await n.init(_open);
-        // On Linux notify-send needs no plugin (taps can't open the app).
-        final ReminderDelivery? d = await SystemdScheduler.detect() ??
+        // On Linux notify-send needs no plugin; a tap starts the app.
+        final ReminderDelivery? d = await SystemdScheduler.detect(onTap: _open) ??
             (!usable
                 ? null
                 : switch (defaultTargetPlatform) {
@@ -277,10 +281,64 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     }).catchError((_) {});
   }
 
+  /// What a tapped reminder on Linux starts the app with, before the day.
+  static const openDayArgument = '--open-day=';
+
+  /// Linux: a tapped reminder starts the app with [openDayArgument] in
+  /// [args], or, when it is running already, passes the day on to it.
+  void listenForOpens(List<String> args) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.linux) return;
+    for (final a in args) {
+      if (a.startsWith(openDayArgument)) _open(a.substring(openDayArgument.length));
+    }
+    _linuxApp.setMethodCallHandler((c) async {
+      if (c.method == 'open') _open(c.arguments as String?);
+    });
+  }
+
   void _open(String? payload) {
     final d = payload == null ? null : DateTime.tryParse(payload);
-    if (d != null) opened.value = d;
+    if (d == null) return;
+    opened.value = d;
+    if (_linux) unawaited(_callLinuxApp('show')); // it may be hidden
   }
+
+  /// The Linux window's side (linux/runner/my_application.cc).
+  static const _linuxApp = MethodChannel('org.nfa04.calendar/app');
+  static bool get _linux => !kIsWeb && defaultTargetPlatform == TargetPlatform.linux;
+
+  Future<void> _callLinuxApp(String method, [Object? args]) async {
+    try {
+      await _linuxApp.invokeMethod<void>(method, args);
+    } on MissingPluginException {
+      // Tests, or a runner without the channel.
+    } on PlatformException catch (e) {
+      debugPrint('Window: $e');
+    }
+  }
+
+  /// Linux reminding from the open app (no systemd, in a Flatpak say):
+  /// closing the window only hides it, so the reminders still come.
+  bool get runsInBackground => _linux && _delivery is InAppTimer;
+
+  /// Keeps the app running without its window while it reminds; in a
+  /// Flatpak also asks the desktop to start it hidden at login.
+  Future<void> _keepRunningIfReminding() async {
+    if (!runsInBackground) return;
+    final on = await enabled();
+    await _callLinuxApp('keepRunning', on);
+    if (!Platform.environment.containsKey('FLATPAK_ID')) return;
+    final p = await SharedPreferences.getInstance();
+    // Never asked while it doesn't remind (asking can show a dialog).
+    if (!on && !(p.getBool(_autostartKey) ?? false)) return;
+    await p.setBool(_autostartKey, on);
+    await _callLinuxApp('runInBackground', {
+      'autostart': on,
+      'reason': tr('To remind you of events when its window is closed'),
+    });
+  }
+
+  static const _autostartKey = 'reminders_autostart';
 
   /// Asks for permission the first time there is something to remind of.
   Future<void> _askOnce() async {

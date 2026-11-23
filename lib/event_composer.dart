@@ -826,15 +826,23 @@ String _repeatLabel(Repeat r) => switch (r) {
 /// Every detail of an event: [original] to change it (null for a new one),
 /// starting from [draft] (what its line shows, which may already differ).
 Future<EventEdit?> _eventDetailsSheet(BuildContext context,
-    {CalendarEvent? original, required CalendarEvent draft}) {
-  return showModalBottomSheet<EventEdit>(
-    context: context,
-    isScrollControlled: true,
-    backgroundColor: _paperColor,
-    showDragHandle: true,
-    builder: (_) => _EventDetailsSheet(original: original, draft: draft),
-  );
+    {CalendarEvent? original, required CalendarEvent draft}) async {
+  _detailsOpen.value++;
+  try {
+    return await showModalBottomSheet<EventEdit>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _paperColor,
+      showDragHandle: true,
+      builder: (_) => _EventDetailsSheet(original: original, draft: draft),
+    );
+  } finally {
+    _detailsOpen.value--;
+  }
 }
+
+/// How many details sheets are open (a tapped reminder waits for them).
+final _detailsOpen = ValueNotifier<int>(0);
 
 class _EventDetailsSheet extends StatefulWidget {
   const _EventDetailsSheet({this.original, required this.draft});

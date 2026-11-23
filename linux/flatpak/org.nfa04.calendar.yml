@@ -13,6 +13,8 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Reminders (flutter_local_notifications talks to the notification server directly).
+  - --talk-name=org.freedesktop.Notifications
 
 modules:
   # file_picker opens its dialogs by running zenity, which the runtime does not have.

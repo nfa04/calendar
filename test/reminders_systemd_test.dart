@@ -28,4 +28,20 @@ void main() {
     expect((left.stdout as String).trim(), isEmpty);
     await dir.delete(recursive: true);
   }, skip: !run, timeout: const Timeout(Duration(seconds: 30)));
+
+  test('a clickable reminder waits for the click', () async {
+    final dir = await Directory.systemTemp.createTemp('reminders');
+    final s = SystemdScheduler.at(dir, app: '/bin/true');
+    final at = DateTime.now().add(const Duration(seconds: 3));
+    final r = DueReminder(
+        id: 4244, at: at, title: r'Click test: $HOME "50%"', body: 'from the test', day: at);
+    await s.replaceAll([r]);
+    await Future<void>.delayed(const Duration(seconds: 6));
+    expect(await s.wasShown(r.id), isTrue);
+    final waiting = await Process.run('systemctl',
+        ['--user', 'list-units', '--plain', '--no-legend', '--state=active', 'nfa04-calendar-reminder-*.service']);
+    expect((waiting.stdout as String).trim(), isNotEmpty);
+    await Process.run('systemctl', ['--user', 'stop', 'nfa04-calendar-reminder-*.service']);
+    await dir.delete(recursive: true);
+  }, skip: !run, timeout: const Timeout(Duration(seconds: 30)));
 }

@@ -21,8 +21,10 @@ import 'theme_settings.dart';
 import 'week_spread.dart';
 import 'l10n.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Linux: started (or shown) by a tapped reminder.
+  Reminders.instance.listenForOpens(args);
   // Touches come at the screen's sampling rate, not once a frame: resampled,
   // a page dragged along moves evenly instead of in small jerks.
   GestureBinding.instance.resamplingEnabled = true;
