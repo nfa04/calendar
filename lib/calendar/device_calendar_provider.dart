@@ -6,7 +6,7 @@ import 'models.dart';
 
 /// The Android/iOS system calendar, via `device_calendar_plus`.
 /// This is the only file that knows about that plugin.
-class DeviceCalendarProvider implements CalendarProvider {
+class DeviceCalendarProvider implements CalendarProvider, CalendarCreator {
   DeviceCalendarProvider();
 
   plugin.DeviceCalendar get _plugin => plugin.DeviceCalendar.instance;
@@ -32,6 +32,18 @@ class DeviceCalendarProvider implements CalendarProvider {
       isAvailable &&
       await _plugin.requestPermissions() ==
           plugin.CalendarPermissionStatus.granted;
+
+  @override
+  bool get canCreateCalendars => isAvailable;
+
+  @override
+  Future<String> createCalendar({required String name, String? colorHex}) async {
+    try {
+      return await _plugin.createCalendar(name: name, colorHex: colorHex);
+    } catch (e) {
+      throw CalendarException('Could not create the calendar: $e');
+    }
+  }
 
   @override
   Future<List<CalendarInfo>> listCalendars() async {
@@ -68,9 +80,30 @@ class DeviceCalendarProvider implements CalendarProvider {
               if ((a.emailAddress ?? '').isNotEmpty)
                 Attendee(email: a.emailAddress!, name: a.name),
           ],
+          extras: EventExtras(
+            reminders: e.reminders,
+            repeat: _rule(e.recurrenceRule?.rruleString),
+            busy: switch (e.availability) {
+              plugin.EventAvailability.free => false,
+              plugin.EventAvailability.notSupported => null,
+              _ => true,
+            },
+            url: e.url,
+          ),
+          recurring: e.isRecurring,
+          // The system calendar sets a repeat only when creating an event.
+          canChangeRepeat: false,
         ),
     ];
   }
+
+  /// The rule without an "RRULE:" prefix, if the platform added one.
+  static String? _rule(String? r) =>
+      r?.replaceFirst(RegExp('^RRULE:', caseSensitive: false), '');
+
+  // Everything is already in the listed events.
+  @override
+  Future<CalendarEvent> loadDetails(CalendarEvent event) async => event;
 
   @override
   Future<String> createEvent({
@@ -82,6 +115,7 @@ class DeviceCalendarProvider implements CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) =>
       _plugin.createEvent(
         calendarId: calendarId,
@@ -91,6 +125,14 @@ class DeviceCalendarProvider implements CalendarProvider {
         isAllDay: isAllDay,
         description: description,
         location: location,
+        url: extras.url,
+        availability: extras.busy == false
+            ? plugin.EventAvailability.free
+            : plugin.EventAvailability.busy,
+        recurrenceRule: extras.repeat == null
+            ? null
+            : plugin.RecurrenceRule.fromRruleString(extras.repeat!),
+        reminders: extras.reminders,
         android: canWriteAttendees && attendees.isNotEmpty
             ? plugin.EventOptionsAndroid(attendees: [
                 for (final a in attendees)
@@ -109,8 +151,14 @@ class DeviceCalendarProvider implements CalendarProvider {
     String? description,
     String? location,
     List<Attendee>? attendees,
-  }) =>
-      _plugin.updateEvent(
+    EventExtras? extras,
+  }) async {
+    if (extras?.repeat != null) {
+      throw const CalendarException(
+          "This calendar can't change how an existing event repeats.");
+    }
+    final reminders = extras?.reminders;
+    await _plugin.updateEvent(
         instanceId: event.id,
         title: title,
         startDate: start,
@@ -118,6 +166,17 @@ class DeviceCalendarProvider implements CalendarProvider {
         isAllDay: isAllDay,
         description: _patch(description),
         location: _patch(location),
+        url: _patch(extras?.url),
+        availability: switch (extras?.busy) {
+          null => null,
+          true => plugin.EventAvailability.busy,
+          false => plugin.EventAvailability.free,
+        },
+        reminders: reminders == null
+            ? null
+            : reminders.isEmpty
+                ? const plugin.Patch.clear()
+                : plugin.Patch.set(reminders),
         android: canWriteAttendees && attendees != null
             ? plugin.EventUpdateOptionsAndroid(
                 attendees: attendees.isEmpty
@@ -129,6 +188,7 @@ class DeviceCalendarProvider implements CalendarProvider {
                       ]))
             : null,
       );
+  }
 
   /// null = leave alone, empty = clear, otherwise set.
   static plugin.Patch<String>? _patch(String? v) => v == null

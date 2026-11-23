@@ -46,7 +46,7 @@ class CalendarOutbox {
 ///
 /// Events created while offline get an id starting with [pendingPrefix];
 /// editing or deleting one changes the waiting entry instead.
-class OfflineCalendar implements CalendarProvider {
+class OfflineCalendar implements CalendarProvider, CalendarCreator {
   OfflineCalendar(
     this.inner, {
     required this.source,
@@ -101,6 +101,28 @@ class OfflineCalendar implements CalendarProvider {
   Future<bool> hasAccess() => inner.hasAccess();
   @override
   Future<bool> requestAccess() => inner.requestAccess();
+
+  /// Calendars are made on the server right away (not queued), since
+  /// events can't be filed in one that doesn't exist yet.
+  @override
+  bool get canCreateCalendars {
+    final i = inner;
+    return i is CalendarCreator && (i as CalendarCreator).canCreateCalendars;
+  }
+
+  @override
+  Future<String> createCalendar({required String name, String? colorHex}) async {
+    final i = inner;
+    if (i is! CalendarCreator) {
+      throw const CalendarException('This account cannot create calendars.');
+    }
+    final id = await (i as CalendarCreator)
+        .createCalendar(name: name, colorHex: colorHex);
+    // The saved list would otherwise hide the new calendar until the next
+    // successful read.
+    (await SharedPreferences.getInstance()).remove(_calendarsKey);
+    return id;
+  }
 
   // --- Reading ---------------------------------------------------------------
 
@@ -191,6 +213,7 @@ class OfflineCalendar implements CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) =>
       _locked(() async {
         if ((await _queue()).isEmpty) {
@@ -203,7 +226,8 @@ class OfflineCalendar implements CalendarProvider {
                 description: description,
                 location: location,
                 calendarId: calendarId,
-                attendees: attendees);
+                attendees: attendees,
+                extras: extras);
           } on CalendarException catch (e) {
             if (!e.offline) rethrow;
           }
@@ -219,6 +243,8 @@ class OfflineCalendar implements CalendarProvider {
           description: description,
           location: location,
           attendees: attendees,
+          extras: extras,
+          recurring: extras.repeat != null,
         );
         await _enqueue(_Op(_Kind.create, event, calendarId: calendarId));
         return event.id;
@@ -234,6 +260,7 @@ class OfflineCalendar implements CalendarProvider {
     String? description,
     String? location,
     List<Attendee>? attendees,
+    EventExtras? extras,
   }) =>
       _locked(() async {
         final edit = _Edit(
@@ -243,7 +270,8 @@ class OfflineCalendar implements CalendarProvider {
             isAllDay: isAllDay,
             description: description,
             location: location,
-            attendees: attendees);
+            attendees: attendees,
+            extras: extras);
         final ops = await _queue();
         final create = _waitingCreate(ops, event);
         if (create != null) {
@@ -261,13 +289,27 @@ class OfflineCalendar implements CalendarProvider {
                 isAllDay: isAllDay,
                 description: description,
                 location: location,
-                attendees: attendees);
+                attendees: attendees,
+                extras: extras);
           } on CalendarException catch (e) {
             if (!e.offline) rethrow;
           }
         }
         await _enqueue(_Op(_Kind.update, target, edit: edit));
       });
+
+  /// From the server when it can be reached; otherwise the event as it is,
+  /// with waiting changes (a new event that hasn't been sent has all of it).
+  @override
+  Future<CalendarEvent> loadDetails(CalendarEvent event) async {
+    if (isPendingId(event.id)) return event;
+    try {
+      return await inner.loadDetails(event);
+    } on CalendarException catch (e) {
+      if (!e.offline) rethrow;
+      return event;
+    }
+  }
 
   @override
   Future<void> deleteEvent(CalendarEvent event) => _locked(() async {
@@ -407,7 +449,8 @@ class OfflineCalendar implements CalendarProvider {
             description: e.description,
             location: e.location,
             calendarId: op.calendarId,
-            attendees: e.attendees);
+            attendees: e.attendees,
+            extras: e.extras);
       case _Kind.update:
         final x = op.edit!;
         await inner.updateEvent(e,
@@ -417,7 +460,8 @@ class OfflineCalendar implements CalendarProvider {
             isAllDay: x.isAllDay,
             description: x.description,
             location: x.location,
-            attendees: x.attendees);
+            attendees: x.attendees,
+            extras: x.extras);
       case _Kind.delete:
         await inner.deleteEvent(e);
     }
@@ -456,12 +500,14 @@ class _Edit {
     this.description,
     this.location,
     this.attendees,
+    this.extras,
   });
 
   final String? title, description, location;
   final DateTime? start, end;
   final bool? isAllDay;
   final List<Attendee>? attendees;
+  final EventExtras? extras;
 
   CalendarEvent applyTo(CalendarEvent e) => CalendarEvent(
         id: e.id,
@@ -481,6 +527,9 @@ class _Edit {
                 ? null
                 : location,
         attendees: attendees ?? e.attendees,
+        extras: extras?.over(e.extras) ?? e.extras,
+        recurring: extras?.repeat == null ? e.recurring : extras!.repeat!.isNotEmpty,
+        canChangeRepeat: e.canChangeRepeat,
       );
 
   Map<String, Object?> toJson() => {
@@ -491,6 +540,7 @@ class _Edit {
         'd': ?description,
         'l': ?location,
         'p': ?_peopleToJson(attendees),
+        if (extras != null) 'x': extras!.toJson(),
       };
 
   static _Edit fromJson(Map<String, dynamic> m) => _Edit(
@@ -501,6 +551,7 @@ class _Edit {
         description: m['d'] as String?,
         location: m['l'] as String?,
         attendees: m['p'] == null ? null : _peopleFromJson(m['p'] as List),
+        extras: m['x'] == null ? null : EventExtras.fromJson(m['x'] as Map<String, dynamic>),
       );
 }
 
@@ -541,17 +592,7 @@ class _Op {
   }
 }
 
-CalendarEvent _copy(CalendarEvent e, {required String id}) => CalendarEvent(
-      id: id,
-      calendarId: e.calendarId,
-      title: e.title,
-      start: e.start,
-      end: e.end,
-      isAllDay: e.isAllDay,
-      description: e.description,
-      location: e.location,
-      attendees: e.attendees,
-    );
+CalendarEvent _copy(CalendarEvent e, {required String id}) => e.copyWith(id: id);
 
 // Local times are written without an offset, so an all-day event stays on
 // its day when the device's time zone changes.
@@ -565,6 +606,9 @@ Map<String, Object?> _eventToJson(CalendarEvent e) => {
       'd': ?e.description,
       'l': ?e.location,
       if (e.attendees.isNotEmpty) 'p': _peopleToJson(e.attendees),
+      if (!e.extras.isEmpty) 'x': e.extras.toJson(),
+      if (e.recurring) 'rec': true,
+      if (!e.canChangeRepeat) 'norep': true,
     };
 
 CalendarEvent _eventFromJson(Map<String, dynamic> m) => CalendarEvent(
@@ -577,6 +621,9 @@ CalendarEvent _eventFromJson(Map<String, dynamic> m) => CalendarEvent(
       description: m['d'] as String?,
       location: m['l'] as String?,
       attendees: m['p'] == null ? const [] : _peopleFromJson(m['p'] as List),
+      extras: EventExtras.fromJson(m['x'] as Map<String, dynamic>?),
+      recurring: m['rec'] == true,
+      canChangeRepeat: m['norep'] != true,
     );
 
 List<Map<String, String>>? _peopleToJson(List<Attendee>? list) => list == null

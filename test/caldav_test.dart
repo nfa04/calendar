@@ -77,6 +77,81 @@ void main() {
     expect(applyEdits(rec, title: 'ok'), contains('SUMMARY:ok'));
   });
 
+  test('reads reminders, repeat, busy/free and link; alarms keep to themselves', () {
+    const ics = 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:r\r\n'
+        'DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nSUMMARY:Run\r\n'
+        'RRULE:FREQ=WEEKLY\r\nTRANSP:TRANSPARENT\r\nURL:https://run.example\r\n'
+        'BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Alarm text\r\nTRIGGER:-PT1H\r\nEND:VALARM\r\n'
+        'BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER;VALUE=DATE-TIME:20260105T080000Z\r\nEND:VALARM\r\n'
+        'BEGIN:VALARM\r\nTRIGGER:-P1D\r\nEND:VALARM\r\n'
+        'END:VEVENT\r\nEND:VCALENDAR\r\n';
+    final e = parseEvents(ics, id: 'i', calendarId: 'c').single;
+    expect(e.extras.reminders, [const Duration(hours: 1), const Duration(days: 1)]);
+    expect(e.extras.repeat, 'FREQ=WEEKLY');
+    expect(Repeat.of(e.extras.repeat!), Repeat.weekly);
+    expect(e.extras.busy, isFalse);
+    expect(e.extras.url, 'https://run.example');
+    expect(e.recurring, isTrue);
+    expect(e.description, isNull, reason: "the alarm's text is not the event's");
+
+    final plain = parseEvents(_ics, id: 'i', calendarId: 'c').single;
+    expect(plain.extras.reminders, [const Duration(minutes: 15)]);
+    expect(plain.extras.busy, isTrue);
+    expect(plain.recurring, isFalse);
+  });
+
+  test('editing reminders, repeat, busy/free and link', () {
+    final out = applyEdits(_ics,
+        description: '',
+        extras: const EventExtras(
+            reminders: [Duration(minutes: 10), Duration(days: 2)],
+            repeat: 'FREQ=MONTHLY',
+            busy: false,
+            url: 'https://x.example'));
+    final e = parseEvents(out, id: 'i', calendarId: 'c').single;
+    expect(e.extras.reminders, [const Duration(minutes: 10), const Duration(days: 2)]);
+    expect(e.extras.repeat, 'FREQ=MONTHLY');
+    expect(e.extras.busy, isFalse);
+    expect(e.extras.url, 'https://x.example');
+    expect('BEGIN:VALARM'.allMatches(out), hasLength(2), reason: 'the old alarm went');
+    expect(out, contains('TRIGGER:-P2D'));
+    // Properties stay before the alarms.
+    expect(out.indexOf('RRULE'), lessThan(out.indexOf('BEGIN:VALARM')));
+
+    // Leaving them alone keeps them; ending the repeat removes the rule, and
+    // then the time may change too.
+    final kept = applyEdits(out, title: 'x');
+    expect(parseEvents(kept, id: 'i', calendarId: 'c').single.extras.reminders, hasLength(2));
+    final once = applyEdits(out,
+        start: DateTime.utc(2026, 1, 7, 9),
+        end: DateTime.utc(2026, 1, 7, 10),
+        extras: const EventExtras(repeat: '', url: '', reminders: []));
+    final o = parseEvents(once, id: 'i', calendarId: 'c').single;
+    expect(o.extras.repeat, isNull);
+    expect(o.extras.url, isNull);
+    expect(o.extras.reminders, isEmpty);
+    expect(o.start, DateTime.utc(2026, 1, 7, 9).toLocal());
+  });
+
+  test('new events carry their extras, and the main event is found', () {
+    final ics = buildEvent(
+        uid: 'u',
+        title: 'Yoga',
+        start: DateTime.utc(2026, 1, 5, 18),
+        end: DateTime.utc(2026, 1, 5, 19),
+        isAllDay: false,
+        extras: const EventExtras(
+            reminders: [Duration.zero], repeat: 'FREQ=DAILY', busy: true));
+    final withOverride = ics.replaceFirst('END:VCALENDAR',
+        'BEGIN:VEVENT\r\nUID:u\r\nRECURRENCE-ID:20260106T180000Z\r\n'
+        'DTSTART:20260106T190000Z\r\nDTEND:20260106T200000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nEND:VCALENDAR');
+    final main = mainEvent(withOverride, id: 'i', calendarId: 'c')!;
+    expect(main.title, 'Yoga');
+    expect(main.extras.repeat, 'FREQ=DAILY');
+    expect(main.extras.reminders, [Duration.zero]);
+    expect(main.extras.busy, isTrue);
+  });
+
   group('CalDAV provider', () {
     late List<http.Request> seen;
     late CalDavProvider dav;
@@ -139,6 +214,15 @@ void main() {
 
       await dav.deleteEvent(event);
       expect(seen.last.method, 'DELETE');
+    });
+
+    test('creates a calendar in the home with MKCALENDAR', () async {
+      final id = await dav.createCalendar(name: 'Trips & <more>', colorHex: '#33B679');
+      final mk = seen.lastWhere((r) => r.method == 'MKCALENDAR');
+      expect(mk.url.path, startsWith('/dav/cals/'));
+      expect(mk.body, contains('<d:displayname>Trips &amp; &lt;more&gt;</d:displayname>'));
+      expect(mk.body, contains('#33B679'));
+      expect(id, 'caldav:${mk.url}');
     });
   });
 }

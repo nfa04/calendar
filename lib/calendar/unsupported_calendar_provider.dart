@@ -38,6 +38,7 @@ class UnsupportedCalendarProvider implements CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) async =>
       throw _error;
 
@@ -51,8 +52,12 @@ class UnsupportedCalendarProvider implements CalendarProvider {
     String? description,
     String? location,
     List<Attendee>? attendees,
+    EventExtras? extras,
   }) async =>
       throw _error;
+
+  @override
+  Future<CalendarEvent> loadDetails(CalendarEvent event) async => event;
 
   @override
   Future<void> deleteEvent(CalendarEvent event) async => throw _error;

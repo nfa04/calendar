@@ -21,12 +21,24 @@ class CalDavConfig {
 /// CalDAV (RFC 4791) backend: Nextcloud, Radicale, Baikal, Fastmail, iCloud…
 /// Uses HTTP Basic auth, so with providers that require it use an app
 /// password. Event and calendar ids are `caldav:` + the absolute URL.
-class CalDavProvider implements CalendarProvider {
-  CalDavProvider({http.Client? client}) : _client = client ?? http.Client();
+class CalDavProvider implements CalendarProvider, CalendarCreator {
+  /// [accountId] tells accounts apart when there are several; null is the
+  /// first account, which keeps the ids and settings it always had.
+  CalDavProvider({http.Client? client, this.accountId})
+      : _client = client ?? http.Client();
 
+  /// The first account.
   static final CalDavProvider instance = CalDavProvider();
-  static const idPrefix = 'caldav:';
-  static bool owns(String id) => id.startsWith(idPrefix);
+
+  final String? accountId;
+
+  /// What this account's calendar and event ids start with.
+  String get idPrefix => accountId == null ? 'caldav:' : 'caldav-$accountId:';
+
+  /// Names this account in saved data (offline copy, outbox).
+  String get sourceKey => accountId == null ? 'caldav' : 'caldav-$accountId';
+
+  bool ownsId(String id) => id.startsWith(idPrefix);
 
   final http.Client _client;
   CalDavConfig? _config;
@@ -44,7 +56,10 @@ class CalDavProvider implements CalendarProvider {
   // --- Settings storage ------------------------------------------------------
   // Kept in SharedPreferences (plain text in the app's private storage).
 
-  static const _kUrl = 'caldav_url', _kUser = 'caldav_user', _kPass = 'caldav_pass';
+  String get _sfx => accountId == null ? '' : '_$accountId';
+  String get _kUrl => 'caldav_url$_sfx';
+  String get _kUser => 'caldav_user$_sfx';
+  String get _kPass => 'caldav_pass$_sfx';
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -89,6 +104,32 @@ class CalDavProvider implements CalendarProvider {
   Future<bool> hasAccess() async => configured;
   @override
   Future<bool> requestAccess() async => configured;
+
+  @override
+  bool get canCreateCalendars => configured;
+
+  @override
+  Future<String> createCalendar({required String name, String? colorHex}) async {
+    final c = _need();
+    if (_home == null) await _discover(c);
+    final home = _home!;
+    final id = _random();
+    final url = home.resolve('$id/');
+    final r = await _send(c, 'MKCALENDAR', url, body: '''<?xml version="1.0" encoding="utf-8"?>
+<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:set><d:prop>
+<d:displayname>${_escape(name)}</d:displayname>
+${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-color>'}
+<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+</d:prop></d:set></c:mkcalendar>''');
+    _check(r, 'create the calendar');
+    _calendars = null;
+    return '$idPrefix${url.toString()}';
+  }
+
+  static String _escape(String s) => s
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
 
   @override
   Future<List<CalendarInfo>> listCalendars() async {
@@ -161,6 +202,7 @@ class CalDavProvider implements CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) async {
     final c = _need();
     final calendars = await listCalendars();
@@ -183,7 +225,8 @@ class CalDavProvider implements CalendarProvider {
             isAllDay: isAllDay,
             description: description,
             location: location,
-            attendees: attendees));
+            attendees: attendees,
+            extras: extras));
     _check(r, 'create the event');
     return idPrefix + url.toString();
   }
@@ -198,6 +241,7 @@ class CalDavProvider implements CalendarProvider {
     String? description,
     String? location,
     List<Attendee>? attendees,
+    EventExtras? extras,
   }) async {
     final c = _need();
     final url = Uri.parse(event.id.substring(idPrefix.length));
@@ -210,7 +254,8 @@ class CalDavProvider implements CalendarProvider {
         isAllDay: isAllDay,
         description: description,
         location: location,
-        attendees: attendees);
+        attendees: attendees,
+        extras: extras);
     final etag = got.headers['etag'];
     final r = await _send(c, 'PUT', url,
         headers: {
@@ -223,6 +268,20 @@ class CalDavProvider implements CalendarProvider {
           'The event was changed elsewhere. Reload and try again.');
     }
     _check(r, 'save the event');
+  }
+
+  /// The series' rule and alarms are in the stored document, while a listed
+  /// occurrence (expanded by the server) has neither.
+  @override
+  Future<CalendarEvent> loadDetails(CalendarEvent event) async {
+    final c = _need();
+    final got = await _send(c, 'GET', Uri.parse(event.id.substring(idPrefix.length)));
+    _check(got, 'read the event');
+    final main = mainEvent(utf8.decode(got.bodyBytes), id: event.id, calendarId: event.calendarId);
+    if (main == null) return event;
+    return event.copyWith(
+        extras: main.extras,
+        recurring: event.recurring || main.recurring);
   }
 
   @override
@@ -246,6 +305,76 @@ class CalDavProvider implements CalendarProvider {
   Future<http.Response> raw(String method, Uri url,
           {String? depth, String? body, Map<String, String> headers = const {}}) =>
       _send(_need(), method, url, depth: depth, body: body, headers: headers);
+
+  /// People from the server's address books (CardDAV), best effort: empty
+  /// when the server has none. Assumes CardDAV lives on the same server.
+  Future<List<({String? name, List<String> emails})>> contacts() async {
+    final c = _need();
+    const ns = 'xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"';
+    Future<XmlElement?> props(Uri url, String body) async {
+      final r = await _send(c, 'PROPFIND', url, depth: '0', body: '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind $ns><d:prop>$body</d:prop></d:propfind>''');
+      if (r.statusCode != 207) return null;
+      final rs = _responses(r.body);
+      return rs.isEmpty ? null : rs.first;
+    }
+
+    const both = '<d:current-user-principal/><card:addressbook-home-set/>';
+    var base = Uri.parse(c.url.trim());
+    var first = await props(base, both);
+    var homeHref = first == null ? null : _nested(first, 'addressbook-home-set');
+    var principal = first == null ? null : _nested(first, 'current-user-principal');
+    if (homeHref == null && principal == null) {
+      base = base.replace(path: '/.well-known/carddav', query: '');
+      first = await props(base, both);
+      homeHref = first == null ? null : _nested(first, 'addressbook-home-set');
+      principal = first == null ? null : _nested(first, 'current-user-principal');
+    }
+    if (homeHref == null && principal != null) {
+      base = base.resolve(principal);
+      final pr = await props(base, '<card:addressbook-home-set/>');
+      homeHref = pr == null ? null : _nested(pr, 'addressbook-home-set');
+    }
+    if (homeHref == null) return const [];
+    final home = base.resolve(homeHref);
+
+    final list = await _send(c, 'PROPFIND', home, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
+<d:propfind $ns><d:prop><d:resourcetype/></d:prop></d:propfind>''');
+    if (list.statusCode != 207) return const [];
+    final books = [
+      for (final r in _responses(list.body))
+        if (r.descendants
+            .whereType<XmlElement>()
+            .any((x) => x.name.local == 'addressbook'))
+          home.resolve(_text(r, 'href') ?? ''),
+    ];
+
+    final out = <({String? name, List<String> emails})>[];
+    for (final book in books) {
+      final r = await _send(c, 'REPORT', book, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
+<card:addressbook-query $ns><d:prop><card:address-data><card:prop name="FN"/><card:prop name="EMAIL"/></card:address-data></d:prop></card:addressbook-query>''');
+      if (r.statusCode != 207) continue;
+      for (final resp in _responses(r.body)) {
+        final card = _text(resp, 'address-data');
+        if (card == null) continue;
+        String? name;
+        final emails = <String>[];
+        for (final line in card.replaceAll(RegExp(r'\r?\n[ \t]'), '').split(RegExp(r'\r?\n'))) {
+          final colon = line.indexOf(':');
+          if (colon < 0) continue;
+          var key = line.substring(0, colon).split(';').first.toUpperCase();
+          key = key.substring(key.lastIndexOf('.') + 1); // "item1.EMAIL"
+          final value = line.substring(colon + 1).trim().replaceAllMapped(
+              RegExp(r'\\([,;nN\\])'),
+              (m) => m[1]!.toLowerCase() == 'n' ? ' ' : m[1]!);
+          if (key == 'FN' && value.isNotEmpty) name = value;
+          if (key == 'EMAIL' && value.contains('@')) emails.add(value);
+        }
+        if (name != null || emails.isNotEmpty) out.add((name: name, emails: emails));
+      }
+    }
+    return out;
+  }
 
   /// The collection holding the notebook, created on first use. It is a
   /// calendar for journal entries only, so events never show up in it.

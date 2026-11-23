@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter_appauth/flutter_appauth.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -30,11 +32,18 @@ class GoogleOAuthConfig {
   /// loopback server in a browser); it has no secret, see docs/google-calendar.md.
   static const webClientId = String.fromEnvironment('GOOGLE_WEB_CLIENT_ID');
 
+  /// Phones use their own client types (no secret; Google redirects back to the
+  /// app through the reversed client id as a URL scheme), see docs/google-calendar.md.
+  static const androidClientId = String.fromEnvironment('GOOGLE_ANDROID_CLIENT_ID');
+  static const iosClientId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
+
   /// Full calendar access (read and write all calendars and events).
   static const scopes = [
     'openid',
     'email',
     'https://www.googleapis.com/auth/calendar',
+    // The people picker also offers the account's contacts.
+    'https://www.googleapis.com/auth/contacts.readonly',
   ];
 }
 
@@ -47,22 +56,34 @@ class GoogleOAuthConfig {
 /// Calendar ids are `google:` + Google's calendar id; an event's [CalendarEvent.id]
 /// is Google's event id (a single occurrence for repeating events).
 /// The tokens are kept in SharedPreferences, like the CalDAV password.
-class GoogleCalendarProvider implements CalendarProvider {
+class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   GoogleCalendarProvider({
     http.Client? client,
     Future<void> Function(Uri url)? openBrowser,
     this.signInTimeout = const Duration(minutes: 5),
     this.clientId = GoogleOAuthConfig.clientId,
     this.clientSecret = GoogleOAuthConfig.clientSecret,
+    this.accountId,
   })  : _client = client ?? http.Client(),
         _openBrowser = openBrowser ?? _launch;
 
+  /// The first account.
   static final GoogleCalendarProvider instance = GoogleCalendarProvider();
-  static const idPrefix = 'google:';
+
+  /// Tells accounts apart when there are several; null is the first one,
+  /// which keeps the ids and settings it always had.
+  final String? accountId;
+
+  /// What this account's calendar and event ids start with.
+  String get idPrefix => accountId == null ? 'google:' : 'google-$accountId:';
+
+  /// Names this account in saved data (offline copy, outbox).
+  String get sourceKey => accountId == null ? 'google' : 'google-$accountId';
+
+  bool ownsId(String id) => id.startsWith(idPrefix);
 
   /// Where the notebook sync keeps its data; never shown as a calendar.
   static const dataCalendarName = 'Notebook data';
-  static bool owns(String id) => id.startsWith(idPrefix);
 
   static final _api = Uri.parse('https://www.googleapis.com/calendar/v3');
   static final _authEndpoint = Uri.https('accounts.google.com', '/o/oauth2/v2/auth');
@@ -80,10 +101,19 @@ class GoogleCalendarProvider implements CalendarProvider {
   Future<String>? _refreshing;
   HttpServer? _listener;
 
+  static bool get _phone => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  /// The client id this platform signs in with.
+  String get _activeClientId => _phone
+      ? (Platform.isAndroid ? GoogleOAuthConfig.androidClientId : GoogleOAuthConfig.iosClientId)
+      : clientId;
+
   /// Whether this build can sign in to Google at all (client id filled in).
   bool get supported => kIsWeb
       ? GoogleOAuthConfig.webClientId.isNotEmpty
-      : !clientId.startsWith('REPLACE_ME') && clientSecret != 'REPLACE_ME';
+      : _phone
+          ? _activeClientId.isNotEmpty
+          : !clientId.startsWith('REPLACE_ME') && clientSecret != 'REPLACE_ME';
 
   /// In the browser there is no refresh token: the access token lasts an hour
   /// and signing in again is the only way to renew it.
@@ -94,8 +124,11 @@ class GoogleCalendarProvider implements CalendarProvider {
 
   // --- Sign-in state ---------------------------------------------------------
 
-  static const _kRefresh = 'google_refresh', _kEmail = 'google_email';
-  static const _kWebToken = 'google_web_token', _kWebExpires = 'google_web_expires';
+  String get _sfx => accountId == null ? '' : '_$accountId';
+  String get _kRefresh => 'google_refresh$_sfx';
+  String get _kEmail => 'google_email$_sfx';
+  String get _kWebToken => 'google_web_token$_sfx';
+  String get _kWebExpires => 'google_web_expires$_sfx';
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
@@ -158,13 +191,68 @@ class GoogleCalendarProvider implements CalendarProvider {
     return true;
   }
 
+  /// Android / iOS: the system's secure browser (Custom Tab / ASWebAuthentication-
+  /// Session) via AppAuth, redirecting back to the app by URL scheme.
+  Future<bool> _signInPhone() async {
+    final id = _activeClientId;
+    // Android clients redirect to "<package name>:/"; iOS ones to the reversed id.
+    final scheme = Platform.isAndroid
+        ? 'org.nfa04.calendar'
+        : 'com.googleusercontent.apps.${id.replaceAll('.apps.googleusercontent.com', '')}';
+    try {
+      final r = await FlutterAppAuth().authorizeAndExchangeCode(AuthorizationTokenRequest(
+        id,
+        '$scheme:/oauth2redirect',
+        serviceConfiguration: AuthorizationServiceConfiguration(
+            authorizationEndpoint: _authEndpoint.toString(),
+            tokenEndpoint: _tokenEndpoint.toString()),
+        scopes: GoogleOAuthConfig.scopes,
+        promptValues: ['select_account', 'consent'],
+        additionalParameters: {'access_type': 'offline'},
+      ));
+      final refresh = r.refreshToken;
+      if (refresh == null) {
+        throw const CalendarException(
+            'Google did not return a long-lived sign-in. Remove the app under '
+            'myaccount.google.com/permissions and try again.');
+      }
+      _refreshToken = refresh;
+      _storeAccess({
+        'access_token': r.accessToken,
+        'expires_in': r.accessTokenExpirationDateTime?.difference(DateTime.now()).inSeconds,
+      });
+      _email = _emailFrom(r.idToken);
+      _calendars = null;
+      final p = await SharedPreferences.getInstance();
+      await p.setString(_kRefresh, refresh);
+      if (_email != null) await p.setString(_kEmail, _email!);
+      return true;
+    } on PlatformException catch (e) {
+      // Returning from the browser without the redirect reaching the app also
+      // lands here as "cancelled", so always say what AppAuth reported.
+      throw CalendarException(
+          'Google sign-in did not complete (${e.code}: ${e.message ?? e.details}).');
+    }
+  }
+
   static Future<void> _launch(Uri url) async {
     // On phones an in-app browser sheet keeps this app in the foreground (an
     // external browser would get it suspended, and the redirect would fail).
     final mobile = Platform.isIOS || Platform.isAndroid;
-    final ok = await launchUrl(url,
-        mode: mobile ? LaunchMode.inAppBrowserView : LaunchMode.externalApplication);
-    if (!ok) throw const CalendarException('Could not open the browser.');
+    // Some systems (e.g. GrapheneOS without a Custom Tabs provider) can't show
+    // the in-app sheet, so fall back to any browser that handles the link.
+    final modes = [
+      if (mobile) LaunchMode.inAppBrowserView,
+      LaunchMode.externalApplication,
+      LaunchMode.platformDefault,
+    ];
+    for (final mode in modes) {
+      try {
+        if (await launchUrl(url, mode: mode)) return;
+      } catch (_) {}
+    }
+    throw const CalendarException(
+        'Could not open a browser. Install or enable one and try again.');
   }
 
   static String _random(int bytes) {
@@ -182,6 +270,7 @@ class GoogleCalendarProvider implements CalendarProvider {
       throw const CalendarException(
           'Google sign-in is not set up in this build (client id missing).');
     }
+    if (_phone) return _signInPhone();
     await cancelSignIn();
     final server = _listener = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     try {
@@ -315,8 +404,8 @@ class GoogleCalendarProvider implements CalendarProvider {
       if (attempt > 0) await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
       try {
         response = await _client.post(_tokenEndpoint, body: {
-          'client_id': clientId,
-          'client_secret': clientSecret,
+          'client_id': _activeClientId,
+          if (!_phone) 'client_secret': clientSecret,
           ...params,
         });
       } catch (e) {
@@ -381,6 +470,27 @@ class GoogleCalendarProvider implements CalendarProvider {
   Future<bool> hasAccess() async => signedIn;
   @override
   Future<bool> requestAccess() async => signedIn;
+
+  @override
+  bool get canCreateCalendars => signedIn;
+
+  @override
+  Future<String> createCalendar({required String name, String? colorHex}) async {
+    final json = await _send('POST', '/calendars', body: {'summary': name});
+    final id = json['id'] as String;
+    _calendars = null;
+    if (colorHex != null) {
+      // The colour belongs to the account's list entry, not the calendar.
+      try {
+        await _send('PATCH', '/users/me/calendarList/${Uri.encodeComponent(id)}',
+            query: {'colorRgbFormat': 'true'},
+            body: {'backgroundColor': colorHex, 'foregroundColor': '#000000'});
+      } on CalendarException catch (e) {
+        debugPrint('Calendar colour not set: ${e.message}');
+      }
+    }
+    return '$idPrefix$id';
+  }
 
   @override
   Future<List<CalendarInfo>> listCalendars() async {
@@ -485,7 +595,88 @@ class GoogleCalendarProvider implements CalendarProvider {
           if ((a as Map)['email'] != null && a['self'] != true && a['resource'] != true)
             Attendee(email: a['email'] as String, name: a['displayName'] as String?),
       ],
+      extras: EventExtras(
+        reminders: _reminders(m['reminders']),
+        repeat: ruleOf(m['recurrence']),
+        busy: m['transparency'] != 'transparent',
+        url: (m['source'] as Map?)?['url'] as String?,
+      ),
+      recurring: m['recurringEventId'] != null || m['recurrence'] != null,
     );
+  }
+
+  /// Reminders Google shows as pop-ups; null when the calendar's default
+  /// ones apply.
+  static List<Duration>? _reminders(Object? r) {
+    if (r is! Map || r['useDefault'] == true) return null;
+    return [
+      for (final o in (r['overrides'] as List? ?? const []))
+        Duration(minutes: ((o as Map)['minutes'] as num? ?? 0).toInt()),
+    ]..sort();
+  }
+
+  /// The RRULE of a `recurrence` list, without "RRULE:".
+  @visibleForTesting
+  static String? ruleOf(Object? recurrence) {
+    if (recurrence is! List) return null;
+    for (final l in recurrence) {
+      if (l is String && l.toUpperCase().startsWith('RRULE:')) return l.substring(6);
+    }
+    return null;
+  }
+
+  /// The fields of [extras] in Google's event JSON; null fields are left out
+  /// (or, for an empty link, cleared).
+  @visibleForTesting
+  static Map<String, Object?> extrasFields(EventExtras extras) => {
+        if (extras.reminders != null)
+          'reminders': {
+            'useDefault': false,
+            'overrides': [
+              for (final d in extras.reminders!) {'method': 'popup', 'minutes': d.inMinutes},
+            ],
+          },
+        if (extras.busy != null) 'transparency': extras.busy! ? 'opaque' : 'transparent',
+        if (extras.url != null)
+          'source': extras.url!.isEmpty ? null : {'title': extras.url, 'url': extras.url},
+      };
+
+  /// The account's time zone, which Google needs to repeat a timed event.
+  String? _timeZone;
+
+  Future<String> _zone() async => _timeZone ??=
+      (await _send('GET', '/users/me/settings/timezone'))['value'] as String? ?? 'UTC';
+
+  /// [fields] (from [timeFields]) with the time zone repeats are worked out
+  /// in; dates need none.
+  Future<Map<String, Object?>> _zoned(Map<String, Object?> fields) async {
+    final s = fields['start'] as Map<String, Object?>;
+    if (s['dateTime'] == null) return fields;
+    final zone = await _zone();
+    return {
+      'start': {...s, 'timeZone': zone},
+      'end': {...fields['end'] as Map<String, Object?>, 'timeZone': zone},
+    };
+  }
+
+  @override
+  Future<CalendarEvent> loadDetails(CalendarEvent event) async {
+    final path = '/calendars/${_enc(event.calendarId)}/events/';
+    final m = await _send('GET', '$path${Uri.encodeComponent(event.id)}');
+    var e = parseEvent(m, event.calendarId) ?? event;
+    // An occurrence of a repeating event: the rule is on the series.
+    final series = m['recurringEventId'] as String?;
+    if (series != null) {
+      final master = await _send('GET', '$path${Uri.encodeComponent(series)}');
+      final rule = ruleOf(master['recurrence']);
+      e = e.copyWith(
+          extras: EventExtras(
+              reminders: e.extras.reminders,
+              repeat: rule,
+              busy: e.extras.busy,
+              url: e.extras.url));
+    }
+    return e;
   }
 
   static String _date(DateTime d) =>
@@ -520,6 +711,7 @@ class GoogleCalendarProvider implements CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) async {
     final cal = calendarId ?? await _defaultCalendar();
     final json = await _send('POST', '/calendars/${_enc(cal)}/events',
@@ -528,7 +720,12 @@ class GoogleCalendarProvider implements CalendarProvider {
           if (description != null && description.isNotEmpty) 'description': description,
           if (location != null && location.isNotEmpty) 'location': location,
           if (attendees.isNotEmpty) 'attendees': _attendees(attendees),
-          ...timeFields(start, end, isAllDay),
+          ...extrasFields(extras),
+          if (extras.repeat != null && extras.repeat!.isNotEmpty) ...{
+            'recurrence': ['RRULE:${extras.repeat}'],
+            ...await _zoned(timeFields(start, end, isAllDay)),
+          } else
+            ...timeFields(start, end, isAllDay),
         },
         // Invitations go out to the guests, like in Google's own app.
         query: {if (attendees.isNotEmpty) 'sendUpdates': 'all'});
@@ -546,18 +743,52 @@ class GoogleCalendarProvider implements CalendarProvider {
     String? description,
     String? location,
     List<Attendee>? attendees,
+    EventExtras? extras,
   }) async {
     final timeChanged = start != null || end != null || isAllDay != null;
-    await _send('PATCH', '/calendars/${_enc(event.calendarId)}/events/${Uri.encodeComponent(event.id)}',
+    final path = '/calendars/${_enc(event.calendarId)}/events/';
+    final here = '$path${Uri.encodeComponent(event.id)}';
+    final repeat = extras?.repeat;
+    // A new repeat rule, for whichever event holds it.
+    Map<String, Object?>? recurrence;
+    if (repeat != null) {
+      // The rule belongs to the series: change it there (or on this event,
+      // when it doesn't repeat yet).
+      final m = await _send('GET', here);
+      final series = m['recurringEventId'] as String?;
+      final t = series == null ? m : await _send('GET', '$path${Uri.encodeComponent(series)}');
+      if (repeat.isNotEmpty || t['recurrence'] != null) {
+        recurrence = {'recurrence': repeat.isEmpty ? <String>[] : ['RRULE:$repeat']};
+        // A timed series needs its time zone.
+        final s = t['start'] as Map<String, dynamic>, e = t['end'] as Map<String, dynamic>;
+        if (repeat.isNotEmpty && s['dateTime'] != null && (series != null || !timeChanged)) {
+          recurrence['start'] = {...s, 'timeZone': s['timeZone'] ?? await _zone()};
+          recurrence['end'] = {...e, 'timeZone': e['timeZone'] ?? await _zone()};
+        }
+      }
+      if (series != null) {
+        if (recurrence != null) {
+          await _send('PATCH', '$path${Uri.encodeComponent(series)}', body: recurrence);
+        }
+        // Ending the repeat leaves only the first occurrence; this one is gone.
+        if (repeat.isEmpty) return;
+        recurrence = null;
+      }
+    }
+    var times = timeChanged
+        ? timeFields(start ?? event.start, end ?? event.end, isAllDay ?? event.isAllDay)
+        : const <String, Object?>{};
+    if (timeChanged && repeat != null && repeat.isNotEmpty) times = await _zoned(times);
+    await _send('PATCH', here,
         body: {
           'summary': ?title,
           // null removes a field in a PATCH
           if (description != null) 'description': description.isEmpty ? null : description,
           if (location != null) 'location': location.isEmpty ? null : location,
           if (attendees != null) 'attendees': _attendees(attendees),
-          if (timeChanged)
-            ...timeFields(start ?? event.start, end ?? event.end,
-                isAllDay ?? event.isAllDay),
+          if (extras != null) ...extrasFields(extras),
+          ...?recurrence,
+          ...times,
         },
         query: {if (attendees != null) 'sendUpdates': 'all'});
   }
@@ -567,7 +798,7 @@ class GoogleCalendarProvider implements CalendarProvider {
       '/calendars/${_enc(event.calendarId)}/events/${Uri.encodeComponent(event.id)}');
 
   /// Google's id without our prefix, URL-safe (ids contain `@` and `#`).
-  static String _enc(String id) =>
+  String _enc(String id) =>
       Uri.encodeComponent(id.startsWith(idPrefix) ? id.substring(idPrefix.length) : id);
 
   Future<String> _defaultCalendar() async {
@@ -611,9 +842,10 @@ class GoogleCalendarProvider implements CalendarProvider {
   /// 404 and 409 apart.
   Future<({int status, Map<String, dynamic> json, String error})> api(
       String method, String path,
-      {Map<String, String>? query, Map<String, Object?>? body}) async {
-    final uri = _api.replace(
-        path: '${_api.path}$path', queryParameters: query?.isEmpty ?? true ? null : query);
+      {Map<String, String>? query, Map<String, Object?>? body, Uri? base}) async {
+    final root = base ?? _api;
+    final uri = root.replace(
+        path: '${root.path}$path', queryParameters: query?.isEmpty ?? true ? null : query);
     for (var attempt = 0;; attempt++) {
       final req = http.Request(method, uri)
         ..headers['Authorization'] = 'Bearer ${await _token()}';

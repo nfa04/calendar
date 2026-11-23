@@ -1,32 +1,82 @@
 import 'package:flutter/foundation.dart';
 
-import 'caldav_provider.dart';
+import '../l10n.dart';
+import 'accounts.dart';
 import 'calendar_provider.dart';
-import 'google_calendar_provider.dart';
 import 'models.dart';
 import 'offline_calendar.dart';
 
-/// Combines the device calendar with a CalDAV and a Google account. Ids that
-/// start with `caldav:` belong to CalDAV, `google:` to Google; everything else
-/// to the device.
-class CompositeCalendarProvider implements CalendarProvider {
-  CompositeCalendarProvider(
-      {required this.device, required this.dav, required this.google});
+/// Combines the device calendar with any number of CalDAV and Google
+/// accounts. An id starting with an account's prefix (`caldav:`, `google:`,
+/// `caldav-<id>:` …) belongs to that account; everything else to the device.
+class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
+  CompositeCalendarProvider({required this.device, required this.accounts});
 
   final CalendarProvider device;
 
-  /// Usually wrapped in an [OfflineCalendar], so they keep working without
-  /// a connection.
-  final CalendarProvider dav, google;
+  /// Their providers are wrapped in an [OfflineCalendar], so they keep
+  /// working without a connection.
+  final CalendarAccounts accounts;
 
-  Iterable<CalendarProvider> get _active =>
-      [device, dav, google].where((p) => p.isAvailable);
+  Iterable<CalendarProvider> get _active => [
+        device,
+        for (final a in accounts.slots) a.provider,
+      ].where((p) => p.isAvailable);
 
-  CalendarProvider _for(String id) => CalDavProvider.owns(id)
-      ? dav
-      : GoogleCalendarProvider.owns(id)
-          ? google
-          : device;
+  CalendarProvider _for(String id) {
+    final a = accounts.owner(id);
+    if (a != null) return a.provider;
+    if (RegExp(r'^(caldav|google)(-\w+)?:').hasMatch(id)) {
+      throw const CalendarException('The account of this calendar was removed.');
+    }
+    return device;
+  }
+
+  /// Places a new calendar can be created right now.
+  List<CalendarTarget> get creatableTargets => [
+        if (device.isAvailable &&
+            device is CalendarCreator &&
+            (device as CalendarCreator).canCreateCalendars)
+          CalendarTarget(CalendarTarget.device, tr('This device')),
+        for (final a in accounts.set)
+          if (a.provider.canCreateCalendars) CalendarTarget(a.key, a.title),
+      ];
+
+  /// Account kinds that have no account yet, so the user can be pointed to
+  /// setting one up. Google is left out in builds that cannot sign in.
+  List<AccountKind> get kindsWithoutAccount => [
+        if (!accounts.set.any((a) => a.kind == AccountKind.caldav)) AccountKind.caldav,
+        if (!accounts.set.any((a) => a.kind == AccountKind.google) &&
+            accounts.slots.any((a) => a.google?.supported ?? false))
+          AccountKind.google,
+      ];
+
+  @override
+  bool get canCreateCalendars => creatableTargets.isNotEmpty;
+
+  /// Creates a calendar in [target] (a [CalendarTarget.id]), or the first
+  /// place that can when null.
+  @override
+  Future<String> createCalendar(
+      {required String name, String? colorHex, String? target}) {
+    final id = target ??
+        creatableTargets.firstOrNull?.id ??
+        (throw const CalendarException('No calendar account can create calendars.'));
+    final CalendarProvider p;
+    if (id == CalendarTarget.device) {
+      p = device;
+    } else {
+      final a = accounts.set.where((a) => a.key == id).firstOrNull;
+      if (a == null) {
+        throw const CalendarException('This calendar account is not set up.');
+      }
+      p = a.provider;
+    }
+    if (p is! CalendarCreator || !p.isAvailable) {
+      throw const CalendarException('This calendar account is not set up.');
+    }
+    return (p as CalendarCreator).createCalendar(name: name, colorHex: colorHex);
+  }
 
   @override
   bool get isAvailable => _active.isNotEmpty;
@@ -91,12 +141,28 @@ class CompositeCalendarProvider implements CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) async {
-    CalendarProvider? target = calendarId != null ? _for(calendarId) : null;
+    // A default calendar of an account that was removed is ignored.
+    CalendarProvider? owner;
+    if (calendarId != null) {
+      try {
+        owner = _for(calendarId);
+      } on CalendarException {
+        owner = null;
+      }
+    }
+    CalendarProvider? target = owner;
     if (target == null) {
       // A signed-in account beats the device calendar, so new events reach
-      // Google/CalDAV unless a default calendar says otherwise.
-      for (final p in [google, dav, device].where((p) => p.isAvailable)) {
+      // Google/CalDAV unless a default calendar says otherwise. Google
+      // first, then CalDAV.
+      final order = [
+        for (final k in [AccountKind.google, AccountKind.caldav])
+          for (final a in accounts.set.where((a) => a.kind == k)) a.provider,
+        device,
+      ];
+      for (final p in order.where((p) => p.isAvailable)) {
         if (await p.hasAccess()) {
           target = p;
           break;
@@ -112,10 +178,9 @@ class CompositeCalendarProvider implements CalendarProvider {
       description: description,
       location: location,
       // A calendar of the other backend can't be used here.
-      calendarId: calendarId != null && identical(_for(calendarId), target)
-          ? calendarId
-          : null,
+      calendarId: owner != null && identical(owner, target) ? calendarId : null,
       attendees: attendees,
+      extras: extras,
     );
   }
 
@@ -129,6 +194,7 @@ class CompositeCalendarProvider implements CalendarProvider {
     String? description,
     String? location,
     List<Attendee>? attendees,
+    EventExtras? extras,
   }) =>
       _for(event.calendarId).updateEvent(event,
           title: title,
@@ -137,7 +203,12 @@ class CompositeCalendarProvider implements CalendarProvider {
           isAllDay: isAllDay,
           description: description,
           location: location,
-          attendees: attendees);
+          attendees: attendees,
+          extras: extras);
+
+  @override
+  Future<CalendarEvent> loadDetails(CalendarEvent event) =>
+      _for(event.calendarId).loadDetails(event);
 
   @override
   Future<void> deleteEvent(CalendarEvent event) =>

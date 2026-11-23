@@ -5,6 +5,15 @@ import 'models.dart';
 /// Implement this to add a backend, then return it from
 /// `createDefaultProvider()` in calendar_service.dart. Everything above this
 /// layer (visibility settings, UI) only sees [CalendarInfo]/[CalendarEvent].
+/// Optional capability of a backend: making a new, empty calendar in it.
+abstract interface class CalendarCreator {
+  /// Whether this backend can hold a new calendar right now.
+  bool get canCreateCalendars;
+
+  /// Creates a calendar and returns its id. [colorHex] is `#RRGGBB`.
+  Future<String> createCalendar({required String name, String? colorHex});
+}
+
 abstract class CalendarProvider {
   /// Whether this backend can work on the current platform at all.
   bool get isAvailable;
@@ -35,12 +44,14 @@ abstract class CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   });
 
   /// Updates the given fields; null leaves a field unchanged. For
   /// [description] and [location] an empty string clears the field.
   /// [attendees] replaces the whole guest list (ignored where
-  /// [canWriteAttendees] is false).
+  /// [canWriteAttendees] is false). [extras] fields that are null are left
+  /// alone; a new repeat rule applies to the whole series.
   Future<void> updateEvent(
     CalendarEvent event, {
     String? title,
@@ -50,7 +61,12 @@ abstract class CalendarProvider {
     String? description,
     String? location,
     List<Attendee>? attendees,
+    EventExtras? extras,
   });
+
+  /// [event] with everything known about it, [CalendarEvent.extras]
+  /// included (lists of events may leave those out).
+  Future<CalendarEvent> loadDetails(CalendarEvent event);
 
   Future<void> deleteEvent(CalendarEvent event);
 }

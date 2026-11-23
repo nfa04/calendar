@@ -222,11 +222,16 @@ class GoogleSyncBackend implements SyncBackend {
   }
 }
 
-/// Uses the first of [backends] that has an account: CalDAV wins over Google
-/// if both are set up.
+/// Uses the first backend that has an account: CalDAV wins over Google if
+/// both are set up, and the first account of a kind over later ones.
 class AutoSyncBackend implements SyncBackend {
-  AutoSyncBackend(this.backends);
-  final List<SyncBackend> backends;
+  AutoSyncBackend(List<SyncBackend> backends) : _source = (() => backends);
+
+  /// For a list that changes as accounts come and go (must never be empty).
+  AutoSyncBackend.of(List<SyncBackend> Function() source) : _source = source;
+
+  final List<SyncBackend> Function() _source;
+  List<SyncBackend> get backends => _source();
 
   SyncBackend get _active => backends.firstWhere((b) => b.ready, orElse: () => backends.first);
 

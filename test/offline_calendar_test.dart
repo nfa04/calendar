@@ -55,6 +55,7 @@ class _Server implements CalendarProvider {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) async {
     _net();
     final id = 'e${++_n}';
@@ -65,7 +66,8 @@ class _Server implements CalendarProvider {
         start: start,
         end: end,
         isAllDay: isAllDay,
-        description: description);
+        description: description,
+        extras: extras);
     log.add('create $title');
     return id;
   }
@@ -78,7 +80,8 @@ class _Server implements CalendarProvider {
       bool? isAllDay,
       String? description,
       String? location,
-      List<Attendee>? attendees}) async {
+      List<Attendee>? attendees,
+      EventExtras? extras}) async {
     _net();
     if (event.id == refuse) throw const CalendarException('forbidden');
     final old = events[event.id]!;
@@ -87,8 +90,15 @@ class _Server implements CalendarProvider {
         calendarId: old.calendarId,
         title: title ?? old.title,
         start: start ?? old.start,
-        end: end ?? old.end);
+        end: end ?? old.end,
+        extras: extras?.over(old.extras) ?? old.extras);
     log.add('update ${title ?? old.title}');
+  }
+
+  @override
+  Future<CalendarEvent> loadDetails(CalendarEvent event) async {
+    _net();
+    return events[event.id] ?? event;
   }
 
   @override
@@ -182,6 +192,44 @@ void main() {
     expect(await titles(again), ['Long lunch', 'Old, renamed']);
     expect(server.log, ['create Old', 'create Long lunch', 'update Old, renamed']);
     expect(CalendarOutbox.instance.queued.value, 0);
+  });
+
+  test('reminders, repeat, busy/free and link made offline are kept and sent', () async {
+    final c = open();
+    await c.createEvent(
+        title: 'Yoga', start: DateTime(2026, 11, 26, 18), end: DateTime(2026, 11, 26, 19));
+    await c.listCalendars();
+    final yoga = (await c.listEvents(mon, sun)).single;
+
+    server.offline = true;
+    const extras = EventExtras(
+        reminders: [Duration(minutes: 10), Duration(hours: 1)],
+        repeat: 'FREQ=WEEKLY',
+        busy: false,
+        url: 'https://yoga.example');
+    await c.createEvent(
+        title: 'Run',
+        start: DateTime(2026, 11, 27, 7),
+        end: DateTime(2026, 11, 27, 8),
+        extras: extras);
+    await c.updateEvent(yoga, extras: const EventExtras(busy: false, url: 'https://x.example'));
+
+    // Shown as they will be, also after a restart.
+    final c2 = open();
+    final shown = {for (final e in await c2.listEvents(mon, sun)) e.title: e};
+    expect(shown['Run']!.extras.repeat, 'FREQ=WEEKLY');
+    expect(shown['Run']!.extras.reminders, [const Duration(minutes: 10), const Duration(hours: 1)]);
+    expect(shown['Run']!.recurring, isTrue);
+    expect(shown['Yoga']!.extras.busy, isFalse);
+    expect(shown['Yoga']!.extras.url, 'https://x.example');
+
+    server.offline = false;
+    await c2.flush();
+    final sent = {for (final e in server.events.values) e.title: e};
+    expect(sent['Run']!.extras.url, 'https://yoga.example');
+    expect(sent['Run']!.extras.busy, isFalse);
+    expect(sent['Yoga']!.extras.busy, isFalse);
+    expect(sent['Yoga']!.extras.url, 'https://x.example');
   });
 
   test('while changes wait, new ones queue behind them even when online', () async {

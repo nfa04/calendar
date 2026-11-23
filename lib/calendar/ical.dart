@@ -122,30 +122,75 @@ Duration? parseDuration(String v) {
   return m.group(1) == '-' ? -d : d;
 }
 
-/// The VEVENTs of an iCalendar document, as lists of properties.
-List<List<IcalProp>> _vevents(String ics) {
-  final events = <List<IcalProp>>[];
+/// The VEVENTs of an iCalendar document: each one's own properties, and
+/// those of each of its alarms (other nested parts are skipped).
+List<({List<IcalProp> props, List<List<IcalProp>> alarms})> _vevents(String ics) {
+  final events = <({List<IcalProp> props, List<List<IcalProp>> alarms})>[];
   List<IcalProp>? cur;
+  var alarms = <List<IcalProp>>[];
+  List<IcalProp>? alarm;
+  var depth = 0; // nesting inside the VEVENT
   for (final line in unfoldLines(ics)) {
     final up = line.toUpperCase();
-    if (up == 'BEGIN:VEVENT') {
-      cur = [];
-    } else if (up == 'END:VEVENT') {
-      if (cur != null) events.add(cur);
-      cur = null;
-    } else if (cur != null) {
+    if (cur == null) {
+      if (up == 'BEGIN:VEVENT') {
+        cur = [];
+        alarms = [];
+        depth = 0;
+      }
+      continue;
+    }
+    if (up.startsWith('BEGIN:')) {
+      depth++;
+      if (depth == 1 && up == 'BEGIN:VALARM') alarm = [];
+    } else if (up.startsWith('END:')) {
+      if (depth == 0) {
+        events.add((props: cur, alarms: alarms));
+        cur = null;
+      } else {
+        if (depth == 1 && alarm != null) {
+          alarms.add(alarm);
+          alarm = null;
+        }
+        depth--;
+      }
+    } else {
       final p = parseLine(line);
-      if (p != null) cur.add(p);
+      if (p == null) continue;
+      if (depth == 0) {
+        cur.add(p);
+      } else if (depth == 1) {
+        alarm?.add(p);
+      }
     }
   }
   return events;
 }
 
+/// How long before the start an alarm goes off; null for alarms at a fixed
+/// time or relative to the end.
+Duration? _alarmBefore(List<IcalProp> alarm) {
+  for (final p in alarm) {
+    if (p.name != 'TRIGGER') continue;
+    if (p.params['VALUE'] == 'DATE-TIME' || p.params['RELATED'] == 'END') return null;
+    final d = parseDuration(p.value);
+    return d == null ? null : -d;
+  }
+  return null;
+}
+
 /// Events found in [ics]. [id] and [calendarId] are copied to every event.
 List<CalendarEvent> parseEvents(String ics,
+        {required String id, required String calendarId}) =>
+    [
+      for (final v in _vevents(ics))
+        ?_event(v.props, v.alarms, id: id, calendarId: calendarId),
+    ];
+
+/// One VEVENT as an event; null for a cancelled or undated one.
+CalendarEvent? _event(List<IcalProp> props, List<List<IcalProp>> alarms,
     {required String id, required String calendarId}) {
-  final result = <CalendarEvent>[];
-  for (final props in _vevents(ics)) {
+  {
     IcalProp? find(String n) {
       for (final p in props) {
         if (p.name == n) return p;
@@ -153,10 +198,10 @@ List<CalendarEvent> parseEvents(String ics,
       return null;
     }
 
-    if (find('STATUS')?.value.toUpperCase() == 'CANCELLED') continue;
+    if (find('STATUS')?.value.toUpperCase() == 'CANCELLED') return null;
     final ds = find('DTSTART');
     final startP = ds == null ? null : parseTime(ds);
-    if (startP == null) continue;
+    if (startP == null) return null;
     final (start, allDay) = startP;
     DateTime end;
     final de = find('DTEND');
@@ -168,7 +213,7 @@ List<CalendarEvent> parseEvents(String ics,
     } else {
       end = allDay ? DateTime(start.year, start.month, start.day + 1) : start;
     }
-    result.add(CalendarEvent(
+    return CalendarEvent(
       id: id,
       calendarId: calendarId,
       title: unescapeText(find('SUMMARY')?.value ?? ''),
@@ -189,9 +234,17 @@ List<CalendarEvent> parseEvents(String ics,
               name: p.params['CN'],
             ),
       ],
-    ));
+      extras: EventExtras(
+        reminders: [
+          for (final a in alarms) ?_alarmBefore(a),
+        ]..sort(),
+        repeat: find('RRULE')?.value,
+        busy: find('TRANSP')?.value.toUpperCase() != 'TRANSPARENT',
+        url: find('URL')?.value,
+      ),
+      recurring: find('RRULE') != null || find('RECURRENCE-ID') != null,
+    );
   }
-  return result;
 }
 
 String _fold(String line) {
@@ -223,6 +276,30 @@ String _attendeeLine(Attendee a) =>
 
 String _join(List<String> lines) => '${lines.map(_fold).join('\r\n')}\r\n';
 
+String _trigger(Duration before) {
+  final m = before.inMinutes;
+  if (m == 0) return 'PT0S';
+  if (m % (24 * 60) == 0) return '-P${m ~/ (24 * 60)}D';
+  if (m % 60 == 0) return '-PT${m ~/ 60}H';
+  return '-PT${m}M';
+}
+
+List<String> _alarmLines(Duration before) => [
+      'BEGIN:VALARM',
+      'ACTION:DISPLAY',
+      'DESCRIPTION:Reminder',
+      'TRIGGER:${_trigger(before)}',
+      'END:VALARM',
+    ];
+
+/// Properties for [x]'s repeat, busy/free and link (not its reminders,
+/// which are components).
+List<String> _extraLines(EventExtras x) => [
+      if (x.repeat != null && x.repeat!.isNotEmpty) 'RRULE:${x.repeat}',
+      if (x.busy != null) 'TRANSP:${x.busy! ? 'OPAQUE' : 'TRANSPARENT'}',
+      if (x.url != null && x.url!.isNotEmpty) 'URL:${x.url}',
+    ];
+
 /// A new single-event calendar document.
 String buildEvent({
   required String uid,
@@ -233,6 +310,7 @@ String buildEvent({
   String? description,
   String? location,
   List<Attendee> attendees = const [],
+  EventExtras extras = const EventExtras(),
 }) =>
     _join([
       'BEGIN:VCALENDAR',
@@ -248,9 +326,21 @@ String buildEvent({
       if (location != null && location.isNotEmpty)
         'LOCATION:${escapeText(location)}',
       for (final a in attendees) _attendeeLine(a),
+      ..._extraLines(extras),
+      for (final r in extras.reminders ?? const <Duration>[]) ..._alarmLines(r),
       'END:VEVENT',
       'END:VCALENDAR',
     ]);
+
+/// The document's main event: the series itself rather than a changed
+/// occurrence (which has a RECURRENCE-ID).
+CalendarEvent? mainEvent(String ics, {required String id, required String calendarId}) {
+  for (final v in _vevents(ics)) {
+    if (v.props.any((p) => p.name == 'RECURRENCE-ID')) continue;
+    return _event(v.props, v.alarms, id: id, calendarId: calendarId);
+  }
+  return null;
+}
 
 /// True if the document's main event repeats.
 bool isRecurring(String ics) => unfoldLines(ics)
@@ -269,10 +359,12 @@ String applyEdits(
   String? description,
   String? location,
   List<Attendee>? attendees,
+  EventExtras? extras,
 }) {
   final lines = unfoldLines(ics);
   final changesTime = start != null || end != null || isAllDay != null;
-  if (changesTime && isRecurring(ics)) {
+  // (Ending the repeat at the same time is fine.)
+  if (changesTime && isRecurring(ics) && extras?.repeat != '') {
     throw const CalendarException(
         "Changing the time of a repeating event isn't supported here.");
   }
@@ -298,7 +390,11 @@ String applyEdits(
 
   final body = lines.sublist(s + 1, e);
   String nameOf(String l) => (parseLine(l)?.name) ?? '';
+  final x = extras ?? const EventExtras();
   final drop = <String>{
+    if (x.repeat != null) 'RRULE',
+    if (x.busy != null) 'TRANSP',
+    if (x.url != null) 'URL',
     'DTSTAMP',
     'LAST-MODIFIED',
     if (title != null) 'SUMMARY',
@@ -307,7 +403,27 @@ String applyEdits(
     if (attendees != null) 'ATTENDEE',
     if (changesTime) ...['DTSTART', 'DTEND', 'DURATION'],
   };
-  final kept = [for (final l in body) if (!drop.contains(nameOf(l))) l];
+  // Only the event's own properties are dropped, never those of its
+  // alarms; with new reminders, the old alarms go.
+  final kept = <String>[];
+  var depth = 0;
+  var skipping = false;
+  for (final l in body) {
+    final up = l.toUpperCase();
+    if (up.startsWith('BEGIN:')) {
+      depth++;
+      if (depth == 1) skipping = x.reminders != null && up == 'BEGIN:VALARM';
+      if (!skipping) kept.add(l);
+    } else if (up.startsWith('END:')) {
+      if (!skipping) kept.add(l);
+      depth--;
+      if (depth == 0) skipping = false;
+    } else if (depth > 0) {
+      if (!skipping) kept.add(l);
+    } else if (!drop.contains(nameOf(l))) {
+      kept.add(l);
+    }
+  }
 
   final added = <String>[
     'DTSTAMP:${formatUtc(DateTime.now())}',
@@ -318,6 +434,7 @@ String applyEdits(
     if (location != null && location.isNotEmpty)
       'LOCATION:${escapeText(location)}',
     if (attendees != null) for (final a in attendees) _attendeeLine(a),
+    ..._extraLines(x),
   ];
   if (changesTime) {
     // Missing parts come from the existing event.
@@ -338,6 +455,7 @@ String applyEdits(
     ...kept.sublist(0, at),
     ...added,
     ...kept.sublist(at),
+    for (final r in x.reminders ?? const <Duration>[]) ..._alarmLines(r),
     ...lines.sublist(e),
   ]);
 }

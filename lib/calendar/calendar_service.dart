@@ -1,15 +1,16 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show Color;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'caldav_provider.dart';
+import 'accounts.dart';
 import 'calendar_provider.dart';
 import 'composite_calendar_provider.dart';
 import 'device_calendar_provider.dart';
-import 'google_calendar_provider.dart';
 import 'models.dart';
-import 'offline_calendar.dart';
 import 'unsupported_calendar_provider.dart';
 import '../l10n.dart';
 
+export 'accounts.dart' show AccountKind;
 export 'models.dart';
 
 /// The one place that decides which backend the app uses. To switch to
@@ -19,24 +20,10 @@ CalendarProvider createDefaultProvider() {
   final CalendarProvider device = DeviceCalendarProvider().isAvailable
       ? DeviceCalendarProvider()
       : const UnsupportedCalendarProvider();
-  final dav = CalDavProvider.instance, google = GoogleCalendarProvider.instance;
   // The device calendar works offline by itself; the online accounts get a
   // copy of their events on the device and an outbox for changes.
   return CompositeCalendarProvider(
-    device: device,
-    dav: OfflineCalendar(dav,
-        source: 'caldav',
-        idPrefix: CalDavProvider.idPrefix,
-        account: () => dav.config == null
-            ? null
-            : '${dav.config!.url}|${dav.config!.username}'),
-    google: OfflineCalendar(google,
-        source: 'google',
-        idPrefix: GoogleCalendarProvider.idPrefix,
-        // The email survives an expired browser token; only signing out
-        // clears it.
-        account: () => google.email ?? (google.signedIn ? '?' : null)),
-  );
+      device: device, accounts: CalendarAccounts.instance);
 }
 
 /// App-level calendar logic on top of a [CalendarProvider]: access handling
@@ -77,6 +64,16 @@ class CalendarService {
   /// Calendar that new events go to, or null for the backend's default.
   Future<String?> defaultCalendarId() async =>
       (await SharedPreferences.getInstance()).getString(_defaultKey);
+
+  static const _inviteKey = 'send_invites';
+
+  /// Whether guests are really invited (the backend emails them). Off by
+  /// default: guests are then only noted in the event description.
+  Future<bool> sendInvites() async =>
+      (await SharedPreferences.getInstance()).getBool(_inviteKey) ?? false;
+
+  Future<void> setSendInvites(bool v) async =>
+      (await SharedPreferences.getInstance()).setBool(_inviteKey, v);
 
   Future<void> setDefaultCalendarId(String? id) async {
     final prefs = await SharedPreferences.getInstance();
@@ -121,12 +118,60 @@ class CalendarService {
     return _provider.listCalendars();
   }
 
+  Map<String, Color?> _colors = const {};
+
+  /// Colour of each calendar, kept from the last [listEvents] so the UI can
+  /// look it up synchronously.
+  Future<void> _refreshCalendarColors() async {
+    try {
+      final all = await _provider.listCalendars();
+      _colors = {for (final c in all) c.id: c.color};
+    } catch (_) {
+      // Keep the previous colours; the chip is only decoration.
+    }
+  }
+
+  /// The colour of [calendarId], or null when it is unknown or the user only
+  /// has one calendar (a chip would then say nothing).
+  Color? calendarColor(String calendarId) =>
+      _colors.length > 1 ? _colors[calendarId] : null;
+
+  /// Places the user can add a calendar to: the device and each account.
+  List<CalendarTarget> get creatableTargets {
+    final p = _provider;
+    return p is CompositeCalendarProvider ? p.creatableTargets : const [];
+  }
+
+  /// Account kinds with no account yet (to point the user to setting one up).
+  List<AccountKind> get kindsWithoutAccount {
+    final p = _provider;
+    return p is CompositeCalendarProvider ? p.kindsWithoutAccount : const [];
+  }
+
+  /// Makes a new empty calendar in [target] (a [CalendarTarget.id]) and
+  /// returns its id.
+  Future<String> createCalendar(
+      {required String name,
+      String? colorHex,
+      required String target}) async {
+    final p = _provider;
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw const CalendarException('Give the calendar a name.');
+    }
+    if (p is! CompositeCalendarProvider) {
+      throw const CalendarException('No calendar is available on this platform.');
+    }
+    return p.createCalendar(name: trimmed, colorHex: colorHex, target: target);
+  }
+
   /// Events overlapping [start, end) from the calendars the user has enabled.
   /// Empty without access.
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
     if (!_provider.isAvailable) return const [];
     await _loadSettings();
     final events = await _provider.listEvents(start, end);
+    await _refreshCalendarColors();
     return events.where((e) => !_hidden.contains(e.calendarId)).toList();
   }
 
@@ -146,14 +191,20 @@ class CalendarService {
     String? location,
     String? calendarId,
     List<Attendee> attendees = const [],
+    EventExtras extras = const EventExtras(),
   }) async {
     await _requireAccess();
     calendarId ??= await defaultCalendarId();
-    // Backends that can't store a guest list (iOS) get the people noted in
-    // the description instead.
-    final canInvite = _provider.canWriteAttendees;
-    if (!canInvite && attendees.isNotEmpty) {
-      final names = attendees.map((a) => a.name ?? a.email).join(', ');
+    // Guests are noted in the description unless invites are switched on in
+    // settings and the backend can store a guest list. People without an
+    // email can't be invited anywhere, so they are always only noted.
+    final canInvite = _provider.canWriteAttendees && await sendInvites();
+    final noted = [
+      for (final a in attendees)
+        if (!canInvite || a.isNameOnly) a,
+    ];
+    if (noted.isNotEmpty) {
+      final names = noted.map((a) => a.name ?? a.email).join(', ');
       description = [
         if (description != null && description.isNotEmpty) description,
         tr('With: {names}', {'names': names}),
@@ -167,7 +218,10 @@ class CalendarService {
       description: description,
       location: location,
       calendarId: calendarId,
-      attendees: canInvite ? attendees : const [],
+      attendees: canInvite
+          ? [for (final a in attendees) if (!a.isNameOnly) a]
+          : const [],
+      extras: extras,
     );
   }
 
@@ -180,8 +234,11 @@ class CalendarService {
     String? description,
     String? location,
     List<Attendee>? attendees,
+    EventExtras? extras,
   }) async {
     await _requireAccess();
+    // With invites off, guests are never written to the event.
+    if (!await sendInvites()) attendees = null;
     await _provider.updateEvent(event,
         title: title,
         start: start,
@@ -189,7 +246,19 @@ class CalendarService {
         isAllDay: isAllDay,
         description: description,
         location: location,
-        attendees: attendees);
+        attendees: attendees?.where((a) => !a.isNameOnly).toList(),
+        extras: extras);
+  }
+
+  /// [event] with its reminders, repeat rule and link; as it is when they
+  /// can't be read (offline, say).
+  Future<CalendarEvent> loadDetails(CalendarEvent event) async {
+    try {
+      return await _provider.loadDetails(event);
+    } catch (e) {
+      debugPrint('Event details not loaded: $e');
+      return event;
+    }
   }
 
   Future<void> deleteEvent(CalendarEvent event) async {

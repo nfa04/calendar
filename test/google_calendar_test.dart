@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:calendar_masha/calendar/google_calendar_provider.dart';
+import 'package:calendar_masha/calendar/models.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -88,5 +89,150 @@ void main() {
     expect(tokenBody!['client_secret'], 'secret');
     expect(tokenBody!['code_verifier'], isNotEmpty);
     expect(tokenBody!['redirect_uri'], startsWith('http://127.0.0.1:'));
+  });
+
+  test('reads reminders, busy/free and the link', () {
+    final e = GoogleCalendarProvider.parseEvent({
+      'id': 'r',
+      'start': {'dateTime': '2026-12-01T18:00:00Z'},
+      'end': {'dateTime': '2026-12-01T19:00:00Z'},
+      'reminders': {
+        'useDefault': false,
+        'overrides': [
+          {'method': 'popup', 'minutes': 60},
+          {'method': 'email', 'minutes': 10},
+        ],
+      },
+      'transparency': 'transparent',
+      'source': {'url': 'https://x.example', 'title': 'x'},
+      'recurringEventId': 'series',
+    }, 'google:c')!;
+    expect(e.extras.reminders, [const Duration(minutes: 10), const Duration(hours: 1)]);
+    expect(e.extras.busy, isFalse);
+    expect(e.extras.url, 'https://x.example');
+    expect(e.recurring, isTrue);
+    final d = GoogleCalendarProvider.parseEvent({
+      'id': 'd',
+      'start': {'date': '2026-12-24'},
+      'end': {'date': '2026-12-25'},
+      'reminders': {'useDefault': true},
+    }, 'google:c')!;
+    expect(d.extras.reminders, isNull, reason: "the calendar's default");
+    expect(d.extras.busy, isTrue);
+  });
+
+  group('with a signed-in account', () {
+    late GoogleCalendarProvider google;
+    final calls = <String>[];
+    final bodies = <String, Map<String, dynamic>>{};
+    final stored = <String, Map<String, dynamic>>{};
+
+    setUp(() async {
+      calls.clear();
+      bodies.clear();
+      stored
+        ..clear()
+        ..['inst'] = {
+          'id': 'inst',
+          'recurringEventId': 'series',
+          'start': {'dateTime': '2026-12-01T18:00:00Z'},
+          'end': {'dateTime': '2026-12-01T19:00:00Z'},
+        }
+        ..['series'] = {
+          'id': 'series',
+          'recurrence': ['RRULE:FREQ=WEEKLY'],
+          'start': {'dateTime': '2026-11-24T18:00:00Z', 'timeZone': 'Europe/Zurich'},
+          'end': {'dateTime': '2026-11-24T19:00:00Z', 'timeZone': 'Europe/Zurich'},
+        }
+        ..['single'] = {
+          'id': 'single',
+          'start': {'dateTime': '2026-12-02T18:00:00Z'},
+          'end': {'dateTime': '2026-12-02T19:00:00Z'},
+        };
+      SharedPreferences.setMockInitialValues(
+          {'google_refresh': 'rt', 'google_email': 'me@x.com'});
+      google = GoogleCalendarProvider(
+        clientId: 'id',
+        clientSecret: 's',
+        client: MockClient((r) async {
+          if (r.url.host == 'oauth2.googleapis.com') {
+            return http.Response(jsonEncode({'access_token': 'at', 'expires_in': 3600}), 200);
+          }
+          final path = r.url.path.replaceFirst('/calendar/v3', '');
+          calls.add('${r.method} $path');
+          if (path == '/users/me/settings/timezone') {
+            return http.Response(jsonEncode({'value': 'Europe/Zurich'}), 200);
+          }
+          final id = path.split('/').last;
+          if (r.body.isNotEmpty) bodies['${r.method} $id'] = jsonDecode(r.body) as Map<String, dynamic>;
+          if (r.method == 'POST') return http.Response(jsonEncode({'id': 'new'}), 200);
+          final ev = stored[id];
+          return ev == null
+              ? http.Response('{}', 404)
+              : http.Response(jsonEncode(ev), 200);
+        }),
+      );
+      await google.load();
+    });
+
+    CalendarEvent event(String id) =>
+        GoogleCalendarProvider.parseEvent(stored[id]!, 'google:me@x.com')!;
+
+    test("an occurrence's details include its series' repeat", () async {
+      final e = await google.loadDetails(event('inst'));
+      expect(e.extras.repeat, 'FREQ=WEEKLY');
+      expect(e.recurring, isTrue);
+    });
+
+    test('a new repeat goes to the series; the rest to the occurrence', () async {
+      await google.updateEvent(event('inst'),
+          title: 'Renamed',
+          extras: const EventExtras(repeat: 'FREQ=DAILY', busy: false));
+      expect(bodies['PATCH series']!['recurrence'], ['RRULE:FREQ=DAILY']);
+      expect(bodies['PATCH series']!['start']['timeZone'], 'Europe/Zurich');
+      expect(bodies['PATCH inst']!['summary'], 'Renamed');
+      expect(bodies['PATCH inst']!['transparency'], 'transparent');
+      expect(bodies['PATCH inst']!.containsKey('recurrence'), isFalse);
+    });
+
+    test('a single event can be made to repeat, in the account\'s time zone', () async {
+      await google.updateEvent(event('single'),
+          extras: const EventExtras(
+              repeat: 'FREQ=MONTHLY', reminders: [Duration(minutes: 30)], url: ''));
+      expect(bodies['PATCH single']!['recurrence'], ['RRULE:FREQ=MONTHLY']);
+      expect(bodies['PATCH single']!['start']['timeZone'], 'Europe/Zurich');
+      // All in one change.
+      expect(calls.where((c) => c.startsWith('PATCH')), hasLength(1));
+      expect(bodies['PATCH single']!['reminders']['overrides'], [
+        {'method': 'popup', 'minutes': 30},
+      ]);
+      expect(bodies['PATCH single']!.containsKey('source'), isTrue);
+      expect(bodies['PATCH single']!['source'], isNull, reason: 'link removed');
+    });
+
+    test('new events carry reminders, repeat, busy/free and link', () async {
+      await google.createEvent(
+        title: 'Run',
+        start: DateTime.utc(2026, 12, 3, 7),
+        end: DateTime.utc(2026, 12, 3, 8),
+        calendarId: 'google:me@x.com',
+        extras: const EventExtras(
+            reminders: [Duration(minutes: 10)],
+            repeat: 'FREQ=WEEKLY',
+            busy: false,
+            url: 'https://run.example'),
+      );
+      final b = bodies['POST events']!;
+      expect(b['recurrence'], ['RRULE:FREQ=WEEKLY']);
+      expect(b['start']['timeZone'], 'Europe/Zurich');
+      expect(b['reminders'], {
+        'useDefault': false,
+        'overrides': [
+          {'method': 'popup', 'minutes': 10},
+        ],
+      });
+      expect(b['transparency'], 'transparent');
+      expect(b['source']['url'], 'https://run.example');
+    });
   });
 }
