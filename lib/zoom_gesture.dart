@@ -1,10 +1,9 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 /// Detects "zoom" intent without joining the gesture arena, so it never
 /// competes with drawing or scrolling underneath it: a two-finger pinch,
-/// a trackpad pinch, or Ctrl + mouse wheel. Each gesture fires at most once.
+/// a trackpad pinch, or the mouse wheel. Each gesture fires at most once.
 class ZoomGesture extends StatefulWidget {
   const ZoomGesture({
     super.key,
@@ -69,9 +68,6 @@ class _ZoomGestureState extends State<ZoomGesture> {
       onPointerPanZoomUpdate: (e) => _fire(e.scale),
       onPointerSignal: (e) {
         if (e is! PointerScrollEvent) return;
-        final ctrl = HardwareKeyboard.instance.isControlPressed ||
-            HardwareKeyboard.instance.isMetaPressed;
-        if (!ctrl) return;
         if (e.timeStamp - _lastFire < const Duration(milliseconds: 500)) return;
         _wheel += e.scrollDelta.dy;
         if (_wheel.abs() < 30) return;
