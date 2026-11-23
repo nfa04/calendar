@@ -1,6 +1,7 @@
 part of 'week_spread.dart';
 
-/// Faint speckle, like the fibres in a sheet of paper. The same every time.
+/// Paper: a fine, even tooth plus short hairline fibres lying at random
+/// angles, some of them curved. The same every time.
 class _GrainPainter extends CustomPainter {
   const _GrainPainter({required this.dark});
 
@@ -8,31 +9,54 @@ class _GrainPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final colour = dark ? const Color(0xFFFFFFFF) : const Color(0xFF5A4A32);
+    final colour = dark ? const Color(0xFFFFFFFF) : const Color(0xFF6B5A40);
+    final k = dark ? 0.5 : 1.0;
     var seed = 12345;
     double next() {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
       return seed / 0x7fffffff;
     }
 
-    final n = (size.width * size.height / 1600).clamp(120, 1400).toInt();
-    // Three strengths, batched so it stays cheap to draw.
-    final groups = [
-      (0.05, 1.1, <Offset>[]),
-      (0.035, 0.8, <Offset>[]),
-      (0.02, 1.5, <Offset>[]),
-    ];
-    for (var i = 0; i < n; i++) {
-      groups[i % 3].$3.add(Offset(next() * size.width, next() * size.height));
+    final area = size.width * size.height;
+
+    // The tooth: many tiny, very light dots, in two strengths.
+    final tooth = [<Offset>[], <Offset>[]];
+    final nTooth = (area / 140).clamp(600, 12000).toInt();
+    for (var i = 0; i < nTooth; i++) {
+      tooth[i % 2].add(Offset(next() * size.width, next() * size.height));
     }
-    for (final (alpha, width, points) in groups) {
+    for (var g = 0; g < 2; g++) {
       canvas.drawPoints(
           ui.PointMode.points,
-          points,
+          tooth[g],
           Paint()
-            ..color = colour.withValues(alpha: dark ? alpha * 0.5 : alpha)
-            ..strokeWidth = width
-            ..strokeCap = StrokeCap.round);
+            ..color = colour.withValues(alpha: (g == 0 ? 0.14 : 0.09) * k)
+            ..strokeWidth = g == 0 ? 0.9 : 1.2);
+    }
+
+    // The fibres: thin, short, slightly bent, in two strengths.
+    final fibres = [Path(), Path()];
+    final nFibre = (area / 700).clamp(200, 5000).toInt();
+    for (var i = 0; i < nFibre; i++) {
+      final x = next() * size.width, y = next() * size.height;
+      final angle = next() * math.pi;
+      final len = 2 + next() * 6;
+      final bend = (next() - 0.5) * len * 0.6;
+      final dx = math.cos(angle) * len, dy = math.sin(angle) * len;
+      fibres[i % 2]
+        ..moveTo(x, y)
+        ..quadraticBezierTo(
+            x + dx / 2 - dy / len * bend, y + dy / 2 + dx / len * bend,
+            x + dx, y + dy);
+    }
+    for (var g = 0; g < 2; g++) {
+      canvas.drawPath(
+          fibres[g],
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeCap = StrokeCap.round
+            ..strokeWidth = g == 0 ? 0.5 : 0.7
+            ..color = colour.withValues(alpha: (g == 0 ? 0.17 : 0.10) * k));
     }
   }
 

@@ -176,6 +176,9 @@ const deStrings = <String, String>{
   'Paper grain and a shadow in the binding':
       'Papiermaserung und ein Schatten in der Bindung',
   'Page edges': 'Seitenkanten',
+  'Fade the title': 'Titel überblenden',
+  'The week, month or year at the top fades into the next as the page turns or slides':
+      'Woche, Monat oder Jahr oben blendet in die nächste über, während die Seite umgeblättert oder verschoben wird',
   'Stacked page edges at the sides and bottom, like a book':
       'Gestapelte Seitenkanten an den Seiten und unten, wie bei einem Buch',
   'Page-turn sound': 'Umblätter-Geräusch',

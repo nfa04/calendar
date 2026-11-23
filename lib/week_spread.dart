@@ -180,6 +180,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _loadEvents(requestAccess: true);
+    _turnCtl.addListener(_curlProgress);
     EffectsSettings.instance.addListener(_effectsChanged);
     SyncEngine.instance.applied.addListener(_synced);
     CalendarOutbox.instance.sent.addListener(_outboxSent);
@@ -229,6 +230,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     CalendarOutbox.instance.sent.removeListener(_outboxSent);
     _soon?.cancel();
     _turnCtl.dispose();
+    _titleFade.dispose();
     super.dispose();
   }
 
@@ -253,17 +255,23 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   }
 
   /// First day shown and number of days, for the current view.
+  /// How many weeks, months or years either side of the open one have their
+  /// events loaded, so pages slid in already have them. Grows while a drag
+  /// goes further; back to [_baseReach] once a page is open.
+  int _reach = _baseReach;
+  static const _baseReach = 2;
+
   (DateTime, int) get _range => switch (_mode) {
     // The weeks either side too, so one swiped in already has its events.
     _ViewMode.week || _ViewMode.notebook => (
-      DateTime(_monday.year, _monday.month, _monday.day - 7),
-      21,
+      DateTime(_monday.year, _monday.month, _monday.day - 7 * _reach),
+      7 * (2 * _reach + 1),
     ),
     _ViewMode.month => _slides
         ? (
-            DateTime(_month.year, _month.month - 1),
-            DateTime(_month.year, _month.month + 2).difference(
-              DateTime(_month.year, _month.month - 1),
+            DateTime(_month.year, _month.month - _reach),
+            DateTime(_month.year, _month.month + _reach + 1).difference(
+              DateTime(_month.year, _month.month - _reach),
             ).inDays,
           )
         : (_month, DateTime(_month.year, _month.month + 1, 0).day),
@@ -299,14 +307,45 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
           ),
         );
       }
+      final grouped = _groupByDay(first, days, events);
+      // Nothing new (the usual case after a swipe): leave the pages alone
+      // rather than rebuild them all just as the next swipe may begin.
+      if (granted == _hasAccess && _sameEvents(grouped)) return;
       setState(() {
         _hasAccess = granted;
-        _events = _groupByDay(first, days, events);
+        _events = grouped;
       });
     } catch (e) {
       debugPrint('Failed to load calendar events: $e');
     }
   }
+
+  /// Whether every day in [fresh] already shows just these events.
+  bool _sameEvents(Map<String, List<CalendarEvent>> fresh) {
+    for (final MapEntry(:key, value: b) in fresh.entries) {
+      final a = _events[key];
+      if (a == null || a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_sameEvent(a[i], b[i])) return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _sameEvent(CalendarEvent a, CalendarEvent b) =>
+      identical(a, b) ||
+      a.id == b.id &&
+          a.calendarId == b.calendarId &&
+          a.title == b.title &&
+          a.start == b.start &&
+          a.end == b.end &&
+          a.isAllDay == b.isAllDay &&
+          a.description == b.description &&
+          a.location == b.location &&
+          a.recurring == b.recurring &&
+          a.canChangeRepeat == b.canChangeRepeat &&
+          listEquals(a.attendees, b.attendees) &&
+          mapEquals(a.extras.toJson(), b.extras.toJson());
 
   Map<String, List<CalendarEvent>> _groupByDay(
     DateTime first,
@@ -609,11 +648,17 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     if (_turning != null) return;
     PaperSounds.instance.pageTurn();
     final old = EffectsSettings.instance.pageTurn ? _currentPages() : null;
+    final from = _title;
     if (old != null) {
       _turning = _Turn(dir, old.$1, old.$2);
       _turnMode = _mode;
     }
     change();
+    if (old != null && EffectsSettings.instance.titleFade) {
+      // Still the old title until the leaf is photographed and starts to turn.
+      _turnFromTitle = from;
+      _titleFade.value = _TitleFade(from, _title, 0, _title);
+    }
   }
 
   /// Moves to another week with a page-turn animation.
@@ -660,6 +705,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
 
   /// Phone: the week, month or year [dir] away has been swiped (or slid) in.
   void _swiped(int dir) {
+    _reach = _baseReach;
     PaperSounds.instance.pageTurn();
     FocusManager.instance.primaryFocus?.unfocus();
     switch (_mode) {
@@ -734,18 +780,67 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     monthScopeOfWeek(monday),
   ]);
 
-  String get _title {
+  String get _title => _titleAt(0);
+
+  /// The title of the page [steps] weeks, months or years from the open one.
+  String _titleAt(int steps) {
     if (_mode == _ViewMode.notebook) return tr('Notes');
-    if (_mode == _ViewMode.year) return '${_month.year}';
+    if (_mode == _ViewMode.year) return '${_month.year + steps}';
     if (_mode == _ViewMode.month) {
-      return '${monthNames[_month.month - 1]} ${_month.year}';
+      final m = DateTime(_month.year, _month.month + steps);
+      return '${monthNames[m.month - 1]} ${m.year}';
     }
-    final sunday = DateTime(_monday.year, _monday.month, _monday.day + 6);
-    final start = monthDay(_monday);
-    final end = sunday.month == _monday.month
+    final monday = DateTime(_monday.year, _monday.month, _monday.day + 7 * steps);
+    final sunday = DateTime(monday.year, monday.month, monday.day + 6);
+    final start = monthDay(monday);
+    final end = sunday.month == monday.month
         ? '${sunday.day}${L10n.isGerman ? '.' : ''}'
         : monthDay(sunday);
     return '$start – $end, ${sunday.year}';
+  }
+
+  /// How far the title is between two pages while one is turning or sliding
+  /// in; null at rest.
+  final _titleFade = ValueNotifier<_TitleFade?>(null);
+
+  /// The pages have slid so that [t] (0..1) of the way from the page [at]
+  /// steps away to the one after it is showing.
+  void _slideProgress(int at, double t) {
+    // Nearly past the pages with events loaded: load further on. (Years
+    // each hold so much that one either side is plenty.)
+    final far = math.max(at.abs(), (at + 1).abs());
+    // The page beyond those in view is built ahead too, so it counts.
+    if (_mode != _ViewMode.year && far + 2 > _reach) {
+      // Well ahead, so a long drag loads (and redraws) only now and then.
+      _reach = far + 5;
+      _loadEvents();
+    }
+    _titleFade.value =
+        (at == 0 && t < 0.002) || !EffectsSettings.instance.titleFade
+        ? null
+        : _TitleFade(_titleAt(at), _titleAt(at + 1), t, _title);
+  }
+
+  /// The title the open spread had when its leaf started to turn.
+  String? _turnFromTitle;
+
+  void _curlProgress() {
+    final from = _turnFromTitle;
+    final v = _turnCtl.value;
+    if (_turning == null ||
+        from == null ||
+        v >= 1 ||
+        !EffectsSettings.instance.titleFade) {
+      _titleFade.value = null;
+      return;
+    }
+    // The same curve the leaf is drawn with.
+    _titleFade.value = _TitleFade(
+      from,
+      _title,
+      Curves.easeInOut.transform(v),
+      _title,
+    );
   }
 
   /// Day [i] (0 = Monday) of the week starting [week] (the open one if
@@ -853,6 +948,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
             children: [
               _Header(
                 title: _title,
+                fade: _titleFade,
                 onMenu: () => _scaffoldKey.currentState?.openDrawer(),
                 onPrev: () => _shift(-1),
                 onNext: () => _shift(1),
@@ -919,6 +1015,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                       _yearSpread(_month.year + n).pages,
                                     ),
                                     onTurn: _swiped,
+                                    onProgress: _slideProgress,
                                   )
                                 : _spreadOrTurn(
                                     _yearSpread().pages,
@@ -937,6 +1034,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                       return _framed(m, m.pages);
                                     },
                                     onTurn: _swiped,
+                                    onProgress: _slideProgress,
                                   )
                                 : _spreadOrTurn(
                                     _monthSpread().pages,
@@ -958,6 +1056,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                       ),
                                     ),
                                     onTurn: _swiped,
+                                    onProgress: _slideProgress,
                                   )
                                 : GestureDetector(
                                     // Swipe the book sideways to turn the page.
@@ -1164,9 +1263,21 @@ class _MenuDrawer extends StatelessWidget {
   }
 }
 
+/// The title the page was left with, the one it is going to, and how far
+/// across (0..1) the page is.
+class _TitleFade {
+  const _TitleFade(this.from, this.to, this.t, this.open);
+  final String from, to;
+  final double t;
+
+  /// The title of the open page when this was worked out.
+  final String open;
+}
+
 class _Header extends StatelessWidget {
   const _Header({
     required this.title,
+    required this.fade,
     required this.onMenu,
     required this.onPrev,
     required this.onNext,
@@ -1185,6 +1296,9 @@ class _Header extends StatelessWidget {
   final bool showPen;
 
   final String title;
+
+  /// Where the title is between two pages while one turns or slides in.
+  final ValueListenable<_TitleFade?> fade;
   final VoidCallback onMenu, onPrev, onNext, onToday, onSync, onFilterChanged;
 
   /// Non-null when the device calendar is available but not yet connected.
@@ -1205,15 +1319,33 @@ class _Header extends StatelessWidget {
         Expanded(
           child: GestureDetector(
             onLongPress: onToday, // a quick way back to today on phones
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: _inkColor,
-                fontSize: 20,
-                fontWeight: FontWeight.w300,
-              ),
+            // While a page turns or slides in, the old title fades out and
+            // the new one in, exactly as far as the page has gone.
+            child: ValueListenableBuilder<_TitleFade?>(
+              valueListenable: fade,
+              builder: (context, f, _) {
+                Widget text(String t, double opacity) => Opacity(
+                  opacity: opacity,
+                  child: Text(
+                    t,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _inkColor,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w300,
+                    ),
+                  ),
+                );
+                // A fade left over from a turn that never ran does not count.
+                if (f == null || f.open != title) {
+                  return text(title, 1);
+                }
+                return Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [text(f.from, 1 - f.t), text(f.to, f.t)],
+                );
+              },
             ),
           ),
         ),
@@ -1479,7 +1611,8 @@ class _BookFrame extends StatelessWidget {
         },
       );
     }
-    // Grain and page edges, if switched on, lie under and over the pages.
+    // Grain and page edges, if switched on, lie over the pages (the pages
+    // paint their own opaque paper, which would hide grain underneath).
     final textured = EffectsSettings.instance.paperTexture;
     final edges = EffectsSettings.instance.pageEdges;
     final watermark = art != null && art.style == ThemeStyle.watermark;
@@ -1497,6 +1630,7 @@ class _BookFrame extends StatelessWidget {
                     ),
                   ),
                 ),
+              body,
               if (textured)
                 Positioned.fill(
                   child: IgnorePointer(
@@ -1507,7 +1641,6 @@ class _BookFrame extends StatelessWidget {
                     ),
                   ),
                 ),
-              body,
               if (edges)
                 Positioned.fill(
                   child: IgnorePointer(
@@ -3010,16 +3143,22 @@ class _SectionInk extends StatelessWidget {
   }
 }
 
-/// Phone: the week, month or year follows a finger sideways, with the one
-/// before or after sliding in beside it. Let go past a third of the way, or with a flick,
-/// and it carries on to that week; otherwise it springs back.
+/// Phone: the week, month or year follows a finger sideways, as far as it
+/// goes, with the pages before and after sliding in beside it. Let go and it
+/// settles on the nearest page (or the next one along, after a flick); the
+/// page it lands on becomes the open one. A moving page can be caught again.
 class _PageSwiper extends StatefulWidget {
   const _PageSwiper({
     super.key,
     required this.idAt,
     required this.page,
     required this.onTurn,
+    this.onProgress,
   });
+
+  /// Told where the pages are: [t] (0..1) of the way from the page [at] steps
+  /// from the open one to the page after it.
+  final void Function(int at, double t)? onProgress;
 
   /// What names the page [n] steps from the open one (a Monday, a month...),
   /// so the page slid in carries on as the open one.
@@ -3028,8 +3167,8 @@ class _PageSwiper extends StatefulWidget {
   /// Builds the page [n] steps from the open one.
   final Widget Function(int n) page;
 
-  /// The page [dir] (1 = next, -1 = previous) has slid fully in.
-  final void Function(int dir) onTurn;
+  /// The page [steps] away (1 = next, -1 = previous) has slid fully in.
+  final void Function(int steps) onTurn;
 
   @override
   State<_PageSwiper> createState() => _PageSwiperState();
@@ -3037,18 +3176,25 @@ class _PageSwiper extends StatefulWidget {
 
 class _PageSwiperState extends State<_PageSwiper>
     with SingleTickerProviderStateMixin {
-  /// How far the open week has moved, in pixels (negative = to the left).
+  /// How far the open page has moved, in pixels (negative = to the left).
   late final _shift = AnimationController.unbounded(vsync: this);
 
   /// The page's width plus the desk showing between two pages.
   double _span = 1;
   static const _gap = 16.0;
 
-  /// Sliding on to another week: further drags wait until it is there.
-  bool _turning = false;
+  /// The page being slid to, in steps from the open one; null at rest or
+  /// while a finger holds the pages.
+  int? _target;
 
-  /// The pages built for this build, by how many weeks away they are.
+  /// Where the pages were when the finger came down, in pages.
+  double _from = 0;
+
+  /// The pages built since the open one last changed, by steps away.
   final _pages = <int, Widget>{};
+
+  /// How many pages the open one has slid along (fractional mid-slide).
+  double get _pos => -_shift.value / _span;
 
   @override
   void didUpdateWidget(_PageSwiper old) {
@@ -3065,51 +3211,60 @@ class _PageSwiperState extends State<_PageSwiper>
 
   Widget _page(int n) => _pages[n] ??= widget.page(n);
 
-  void _drag(DragUpdateDetails d) {
-    if (_turning) return;
+  void _start(DragStartDetails d) {
+    // Catch the pages where they are, even mid-slide.
     _shift.stop();
+    _target = null;
+    _from = _pos;
+  }
+
+  void _drag(DragUpdateDetails d) {
     _shift.value += d.primaryDelta ?? 0;
   }
 
   void _end(DragEndDetails d) {
-    if (_turning) return;
     final v = d.primaryVelocity ?? 0;
-    final x = _shift.value;
-    final dir = v < -300
-        ? 1
-        : v > 300
-        ? -1
-        : x < -_span / 3
-        ? 1
-        : x > _span / 3
-        ? -1
-        : 0;
-    _go(dir, v.abs());
+    final p = _pos;
+    final lo = p.floor();
+    final frac = p - lo;
+    final int n;
+    if (v < -300) {
+      n = lo + 1;
+    } else if (v > 300) {
+      n = frac > 0 ? lo : lo - 1;
+    } else if (p >= _from) {
+      // Going forwards: a third of the way onto the next page is enough.
+      n = frac > 1 / 3 ? lo + 1 : lo;
+    } else {
+      n = frac < 2 / 3 ? lo : lo + 1;
+    }
+    _go(n, v.abs());
   }
 
-  /// Slides to the week [dir] away (the header's arrows), as a swipe would.
-  void turn(int dir) {
-    if (!_turning) _go(dir, 0);
-  }
+  /// Slides [dir] pages on (the header's arrows), as a swipe would. Taps
+  /// while it slides add up.
+  void turn(int dir) => _go((_target ?? _pos.round()) + dir, 0);
 
-  void _go(int dir, double speed) {
-    final target = -dir * _span;
+  void _go(int n, double speed) {
+    _target = n;
+    final target = -n * _span;
     final distance = (target - _shift.value).abs();
     // As fast as the flick, but never a jump nor a crawl.
     final ms = speed > 0
         ? (distance / speed * 1000).clamp(120, 320)
         : (distance / _span * 320).clamp(120, 320);
-    _turning = dir != 0;
+    // Completes only if it gets there: a finger catching it cancels it.
     _shift
         .animateTo(
           target,
           duration: Duration(milliseconds: ms.round()),
           curve: Curves.easeOutCubic,
         )
-        .whenCompleteOrCancel(() {
-          if (!mounted || dir == 0) return;
-          _turning = false;
-          widget.onTurn(dir);
+        .then((_) {
+          if (!mounted || _target != n) return;
+          _target = null;
+          if (n == 0) return;
+          widget.onTurn(n);
           _shift.value = 0;
         });
   }
@@ -3117,10 +3272,17 @@ class _PageSwiperState extends State<_PageSwiper>
   @override
   void initState() {
     super.initState();
+    _shift.addListener(_report);
     InkSettings.instance.addListener(_inkChanged);
   }
 
   void _inkChanged() => setState(() {});
+
+  void _report() {
+    final p = _pos;
+    final lo = p.floor();
+    widget.onProgress?.call(lo, p - lo);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3140,31 +3302,42 @@ class _PageSwiperState extends State<_PageSwiper>
                   PointerDeviceKind.mouse,
                   PointerDeviceKind.trackpad,
                 },
+          onHorizontalDragStart: _start,
           onHorizontalDragUpdate: _drag,
           onHorizontalDragEnd: _end,
-          onHorizontalDragCancel: () => _go(0, 0),
+          onHorizontalDragCancel: () => _go(_pos.round(), 0),
           child: ClipRect(
             child: AnimatedBuilder(
               animation: _shift,
               builder: (context, _) {
                 final x = _shift.value;
-                final side = x < 0 ? 1 : -1;
-                // Keyed by week, so the page swiped in carries on as the open
+                final p = _pos;
+                // The one or two pages in view, wherever the finger took them,
+                // and one more either side, built and laid out but not shown,
+                // so no page is first built in the middle of a swipe.
+                final lo = p.floor();
+                final hi = (p - lo) * _span > 0.5 ? lo + 1 : lo;
+                _pages.removeWhere((n, _) => n < lo - 2 || n > hi + 2);
+                // Keyed by page, so the page swiped in carries on as the open
                 // one, just as it was drawn.
-                Widget at(int weeks, double dx) => Transform.translate(
-                  key: ValueKey(widget.idAt(weeks)),
-                  offset: Offset(dx, 0),
-                  child: IgnorePointer(
-                    ignoring: weeks != 0,
-                    child: RepaintBoundary(child: _page(weeks)),
+                Widget at(int n) => Transform.translate(
+                  key: ValueKey(widget.idAt(n)),
+                  offset: Offset(x + n * _span, 0),
+                  child: Offstage(
+                    offstage: n < lo || n > hi,
+                    // Only the open page takes taps and keyboard focus.
+                    child: IgnorePointer(
+                      ignoring: n != 0,
+                      child: ExcludeFocus(
+                        excluding: n != 0,
+                        child: RepaintBoundary(child: _page(n)),
+                      ),
+                    ),
                   ),
                 );
                 return Stack(
                   fit: StackFit.expand,
-                  children: [
-                    at(0, x),
-                    if (x.abs() > 0.5) at(side, x + side * _span),
-                  ],
+                  children: [for (var n = lo - 1; n <= hi + 1; n++) at(n)],
                 );
               },
             ),

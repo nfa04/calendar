@@ -806,6 +806,13 @@ class _EffectsSection extends StatelessWidget {
           ),
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Fade the title')),
+            subtitle: Text(tr('The week, month or year at the top fades into the next as the page turns or slides')),
+            value: fx.titleFade,
+            onChanged: fx.setTitleFade,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
             title: Text(tr('Outline around today')),
             subtitle: Text(tr('Frame the current day, besides the dot before its number')),
             value: fx.todayOutline,

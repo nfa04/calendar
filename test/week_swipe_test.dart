@@ -137,4 +137,96 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining(monthDay(monday)), findsOneWidget);
   });
+
+  testWidgets('phone: the title fades as far as the page has slid', (tester) async {
+    await open(tester);
+    double opacityOf(DateTime m) {
+      final t = find.ancestor(
+          of: find.textContaining(monthDay(m)).first, matching: find.byType(Opacity));
+      return tester.widget<Opacity>(t.first).opacity;
+    }
+
+    expect(find.textContaining(monthDay(next)).evaluate().where((e) =>
+        find.ancestor(of: find.byWidget(e.widget), matching: find.byType(Opacity)).evaluate().isNotEmpty),
+        isEmpty, reason: 'at rest only this week is titled');
+
+    final width = tester.getSize(pages).width;
+    final g = await tester.startGesture(tester.getCenter(pages));
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(Offset(-width / 20, 0), timeStamp: Duration(milliseconds: 40 * i));
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    // About half way: both titles, each about half there.
+    expect(opacityOf(monday), closeTo(0.5, 0.1));
+    expect(opacityOf(next), closeTo(0.5, 0.1));
+
+    for (var i = 10; i < 15; i++) {
+      await g.moveBy(Offset(width / 20, 0), timeStamp: Duration(milliseconds: 40 * i));
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(opacityOf(monday), greaterThan(0.6));
+    expect(opacityOf(next), lessThan(0.4));
+
+    await g.up();
+    await tester.pumpAndSettle();
+    // Settled: one title, fully there, whichever week it landed on.
+    final titles = [
+      for (final e in find.byType(Opacity).evaluate())
+        if ((e.widget as Opacity).child is Text) (e.widget as Opacity).opacity
+    ];
+    expect(titles, [1.0]);
+  });
+
+  testWidgets('phone: a long drag keeps finding weeks, and lands several on',
+      (tester) async {
+    await open(tester);
+    final width = tester.getSize(pages).width;
+    final left = tester.getRect(pages).left;
+    final g = await tester.startGesture(tester.getCenter(pages));
+    // Two and a half weeks to the left, in small steps.
+    for (var i = 0; i < 50; i++) {
+      await g.moveBy(Offset(-width / 20, 0), timeStamp: Duration(milliseconds: 20 * i));
+      await tester.pump(const Duration(milliseconds: 20));
+      // Never only desk: the screen's width is always covered by pages.
+      final rects = [for (final e in pages.evaluate()) tester.getRect(find.byWidget(e.widget))];
+      expect(rects, isNotEmpty, reason: 'step $i');
+      expect(rects.any((r) => r.left <= left + 20 && r.right >= left + width - 20) ||
+          rects.length == 2, isTrue, reason: 'step $i');
+    }
+    final week2 = DateTime(monday.year, monday.month, monday.day + 14);
+    final week3 = DateTime(monday.year, monday.month, monday.day + 21);
+    expect(find.textContaining('On ${week2.month}/${week2.day}'), findsOneWidget);
+    expect(find.textContaining('On ${week3.month}/${week3.day}'), findsOneWidget);
+
+    // Caught mid-slide and let go: it lands on a week three on.
+    await g.moveBy(Offset.zero, timeStamp: const Duration(milliseconds: 1800));
+    await g.up(timeStamp: const Duration(milliseconds: 1900));
+    await tester.pumpAndSettle();
+    expect(find.textContaining(monthDay(week3)), findsOneWidget);
+    expect(pages, findsOneWidget);
+    expect(tester.getRect(pages).left, closeTo(left, 0.5));
+
+    // Two quick taps on the arrow go back two weeks.
+    await tester.tap(find.byIcon(Icons.chevron_left));
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(find.byIcon(Icons.chevron_left));
+    await tester.pumpAndSettle();
+    final week1 = DateTime(monday.year, monday.month, monday.day + 7);
+    expect(find.textContaining(monthDay(week1)), findsOneWidget);
+    expect(tester.getRect(pages).left, closeTo(left, 0.5));
+  });
+
+  testWidgets('phone: the weeks either side are built before a swipe starts',
+      (tester) async {
+    await open(tester);
+    final all = find.byWidgetPredicate(
+        (w) => w.runtimeType.toString() == '_Page', skipOffstage: false);
+    expect(pages, findsOneWidget, reason: 'only this week shows');
+    expect(all, findsNWidgets(3), reason: 'last and next week wait, hidden');
+    final prev = DateTime(monday.year, monday.month, monday.day - 7);
+    expect(find.textContaining('On ${prev.month}/${prev.day}', skipOffstage: false),
+        findsOneWidget);
+    expect(find.textContaining('On ${next.month}/${next.day}', skipOffstage: false),
+        findsOneWidget);
+  });
 }

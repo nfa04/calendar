@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -19,6 +20,9 @@ import 'l10n.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Touches come at the screen's sampling rate, not once a frame: resampled,
+  // a page dragged along moves evenly instead of in small jerks.
+  GestureBinding.instance.resamplingEnabled = true;
   final store = await PlannerStore.open();
   final notes = Notes(store, await store.loadNotes());
   final dayColors = await store.loadDayColors();

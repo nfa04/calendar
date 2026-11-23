@@ -31,7 +31,7 @@ class EffectsSettings extends ChangeNotifier {
 
   bool _pageTurn = true, _texture = true, _slide = false;
   bool _sounds = false, _haptics = true, _writing = false;
-  bool _todayOutline = false, _edges = true;
+  bool _todayOutline = false, _edges = true, _titleFade = true;
   PaperTone _tone = PaperTone.white;
   ThemeStyle _themeStyle = ThemeStyle.strip;
 
@@ -48,6 +48,10 @@ class EffectsSettings extends ChangeNotifier {
   /// The stacked page edges down the sides and along the bottom that make
   /// the spread look like a book.
   bool get pageEdges => _edges;
+
+  /// The title (the week, month or year) fading into the next one as far as
+  /// the page has turned or slid.
+  bool get titleFade => _titleFade;
 
   /// Paper rustle when turning a page.
   bool get sounds => _sounds;
@@ -74,6 +78,7 @@ class EffectsSettings extends ChangeNotifier {
     _slide = p.getBool('effect_page_slide') ?? false;
     _texture = p.getBool('effect_texture') ?? true;
     _edges = p.getBool('effect_page_edges') ?? true;
+    _titleFade = p.getBool('effect_title_fade') ?? true;
     _sounds = p.getBool('effect_sounds') ?? false;
     _haptics = p.getBool('effect_haptics') ?? true;
     _writing = p.getBool('effect_writing_sound') ?? false;
@@ -95,6 +100,7 @@ class EffectsSettings extends ChangeNotifier {
   Future<void> setPageSlide(bool v) => _set('effect_page_slide', v, () => _slide = v);
   Future<void> setPaperTexture(bool v) => _set('effect_texture', v, () => _texture = v);
   Future<void> setPageEdges(bool v) => _set('effect_page_edges', v, () => _edges = v);
+  Future<void> setTitleFade(bool v) => _set('effect_title_fade', v, () => _titleFade = v);
   Future<void> setSounds(bool v) => _set('effect_sounds', v, () => _sounds = v);
   Future<void> setWritingSound(bool v) => _set('effect_writing_sound', v, () => _writing = v);
   Future<void> setTodayOutline(bool v) => _set('effect_today_outline', v, () => _todayOutline = v);
