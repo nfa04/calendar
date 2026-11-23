@@ -42,10 +42,24 @@
 
   const pad = (n) => String(n).padStart(2, "0");
 
+  let lastShown = null, leaving = false;
   function tick() {
     const left = target - now();
-    if (left <= 0) { location.reload(); return; }
+    if (left <= 0) {
+      if (leaving) return; // tick runs many times a second; navigate only once
+      leaving = true;
+      // A reload re-reads ?now= and would restart the fake clock, looping
+      // forever. Pin the preview clock to the target before reloading.
+      if (fake) {
+        const p = new URLSearchParams(location.search);
+        p.set("now", `${y}-${pad(m)}-${pad(d)}T00:00:00`);
+        location.search = p.toString();
+      } else location.reload();
+      return;
+    }
     const s = Math.floor(left / 1000);
+    if (s === lastShown) return; // only touch the DOM when the second changes
+    lastShown = s;
     $("b67v").textContent = toB67(s);
     $("dd").textContent = Math.floor(s / 86400);
     $("hh").textContent = pad(Math.floor(s / 3600) % 24);
@@ -59,7 +73,13 @@
     $("early").hidden = false;
     $("title").textContent = `${S.name}, du bisch no es bizli z früh...`;
     $("barnote").textContent = new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "long" });
-    tick(); setInterval(tick, 1000);
+    // A 1000ms interval drifts against the real second boundary, so some
+    // seconds get skipped. Poll often and redraw only when the second changes.
+    // rAF runs every frame while visible; the interval keeps it going in the
+    // background, where rAF is paused.
+    tick(); setInterval(tick, 50);
+    const frame = () => { tick(); requestAnimationFrame(frame); };
+    requestAnimationFrame(frame);
     const q = $("quip");
     const refresh = () => (q.textContent = pickQuip(Math.floor((target - now()) / 86400000)));
     refresh(); setInterval(refresh, 15000);

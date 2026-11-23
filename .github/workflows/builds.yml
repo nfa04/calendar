@@ -42,9 +42,9 @@ jobs:
       matrix:
         include:
           - platform: ios
-            command: flutter build ios --release --no-codesign
+            command: flutter build ios --release --no-codesign --dart-define=GOOGLE_IOS_CLIENT_ID=${{ vars.GOOGLE_IOS_CLIENT_ID }}
           - platform: macos
-            command: flutter build macos --release
+            command: flutter build macos --release --dart-define=GOOGLE_CLIENT_ID=${{ vars.GOOGLE_CLIENT_ID }} --dart-define=GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -58,6 +58,12 @@ jobs:
           path: ~/.cocoapods
           key: pods-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
           restore-keys: pods-${{ runner.os }}-
+      # the iOS URL scheme Google redirects back to (reversed client id)
+      - name: Google URL scheme
+        if: matrix.platform == 'ios'
+        run: |
+          id="${{ vars.GOOGLE_IOS_CLIENT_ID }}"
+          echo "GOOGLE_IOS_URL_SCHEME=com.googleusercontent.apps.${id%.apps.googleusercontent.com}" > ios/Flutter/Google.xcconfig
       - run: ${{ matrix.command }}
       # an .ipa is a zip with Payload/<app>.app in it; this one is unsigned, so it has to be re-signed (AltStore, Sideloadly, Xcode) to run
       - name: Pack the unsigned .ipa
@@ -115,7 +121,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build windows --release
+      - run: flutter build windows --release --dart-define=GOOGLE_CLIENT_ID=${{ vars.GOOGLE_CLIENT_ID }} --dart-define=GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}
       # the installer (Start-menu entry, uninstaller, Visual C++ runtime if missing); the folder stays as the portable version
       - name: Build the installer
         shell: pwsh
@@ -172,7 +178,7 @@ jobs:
           cache: true
       - run: flutter pub get
       # signed with the debug key (see android/app/build.gradle.kts): it installs, but it cannot go to a store
-      - run: flutter build apk --release ${{ matrix.build_args }}
+      - run: flutter build apk --release --dart-define=GOOGLE_ANDROID_CLIENT_ID=${{ vars.GOOGLE_ANDROID_CLIENT_ID }} ${{ matrix.build_args }}
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
@@ -197,7 +203,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libjsoncpp-dev liblzma-dev libsqlite3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - run: flutter pub get
-      - run: flutter build linux --release
+      - run: flutter build linux --release --dart-define=GOOGLE_CLIENT_ID=${{ vars.GOOGLE_CLIENT_ID }} --dart-define=GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}
       # a tarball, because an artifact would lose the executable bit
       - run: tar -czf calendar-masha-linux-x64.tar.gz -C build/linux/x64/release bundle
       - uses: actions/upload-artifact@v4

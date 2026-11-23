@@ -1,17 +1,18 @@
 # Google Calendar setup
 
-One Google Cloud project and **one OAuth client** serve every platform (iOS,
-Android, macOS, Windows, Linux). Sign-in is the loopback flow with PKCE: the app
-listens on 127.0.0.1, the browser shows Google's consent page and redirects back.
+One Google Cloud project, one OAuth client per platform family: **Desktop app**
+(macOS, Windows, Linux; loopback flow with PKCE), **Android**, **iOS** (see
+"Phones") and **Web application** (see "Web build").
 
 ## 1. Google Cloud project
 1. https://console.cloud.google.com → project picker → **New project**.
 2. **APIs & Services → Library** → **Google Calendar API** → **Enable**.
+   Also enable the **Google People API** (for the contacts in the people picker).
 
 ## 2. Consent screen (this is the "unverified app")
 1. **APIs & Services → OAuth consent screen** (or *Google Auth Platform → Branding*).
 2. User type **External**. App name, your email as support + developer contact.
-3. **Data access / Scopes** → add `.../auth/calendar`
+3. **Data access / Scopes** → add `.../auth/calendar` and `.../auth/contacts.readonly`
    (`openid` and `email` are added automatically).
 4. **Audience → Publishing status → Publish app** ("In production").
    Do NOT leave it on *Testing*: refresh tokens then expire after 7 days.
@@ -34,6 +35,23 @@ That's all: no bundle ids, SHA-1s, URL schemes or per-platform files.
 Settings → **Add Google Calendar** → sign in in the browser → calendars appear;
 create, edit and delete an event and check it in calendar.google.com. Sign out
 and in with a second account.
+
+## Phones (Android and iOS)
+Phones use their own client types: no secret, and Google redirects back to the
+app through a URL scheme (Android: the package name; iOS: the reversed client id) (AppAuth, `flutter_appauth`).
+No Google Play Services needed, so it works on GrapheneOS.
+
+1. **Android client:** package `org.nfa04.calendar` and the SHA-1 of the signing
+   key (`keytool -list -v -keystore ~/.android/debug.keystore -storepass android`).
+   Under *Advanced settings* enable **Custom URI scheme**.
+2. **iOS client:** bundle id `org.nfa04.calendar`.
+3. Build with `--dart-define=GOOGLE_ANDROID_CLIENT_ID=…` (Android) or
+   `--dart-define=GOOGLE_IOS_CLIENT_ID=…` (iOS). For iOS also create the git-ignored
+   `ios/Flutter/Google.xcconfig` containing
+   `GOOGLE_IOS_URL_SCHEME=com.googleusercontent.apps.<id without .apps.googleusercontent.com>`.
+   In CI the ids are repository *variables* `GOOGLE_ANDROID_CLIENT_ID` and
+   `GOOGLE_IOS_CLIENT_ID`; the desktop builds use the variable `GOOGLE_CLIENT_ID` and
+   the secret `GOOGLE_CLIENT_SECRET`.
 
 ## Web build
 A browser has no loopback server, so the web build signs in with a popup
