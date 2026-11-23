@@ -13,6 +13,8 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
+  # Google Calendar and CalDAV: the sign-in listens on 127.0.0.1 and every sync is an HTTPS request.
+  - --share=network
   # Reminders (flutter_local_notifications talks to the notification server directly).
   - --talk-name=org.freedesktop.Notifications
 
