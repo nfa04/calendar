@@ -1,4 +1,4 @@
-# Calendar Masha
+# Masha's Calendar
 
 A paper-style planner and notebook built with Flutter. Weeks and months are
 pages you turn, and you can write on them by hand, add photos, and see your

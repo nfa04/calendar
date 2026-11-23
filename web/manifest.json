@@ -1,6 +1,6 @@
 {
-    "name": "calendar_masha",
-    "short_name": "calendar_masha",
+    "name": "Masha's Calendar",
+    "short_name": "Masha's Calendar",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

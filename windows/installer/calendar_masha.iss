@@ -18,10 +18,10 @@
 [Setup]
 ; never change this GUID: Windows uses it to find the previous version and update it in place
 AppId={{3F7A52C4-8D1E-4B6A-A0C9-5E2B7D4F9A63}
-AppName=Calendar Masha
+AppName=Masha's Calendar
 AppVersion={#AppVersion}
-DefaultDirName={autopf}\Calendar Masha
-DefaultGroupName=Calendar Masha
+DefaultDirName={autopf}\Masha's Calendar
+DefaultGroupName=Masha's Calendar
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -48,14 +48,14 @@ Source: "{#Redist}"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: NeedsVc
 #endif
 
 [Icons]
-Name: "{autoprograms}\Calendar Masha"; Filename: "{app}\calendar_masha.exe"
-Name: "{autodesktop}\Calendar Masha"; Filename: "{app}\calendar_masha.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Masha's Calendar"; Filename: "{app}\calendar_masha.exe"
+Name: "{autodesktop}\Masha's Calendar"; Filename: "{app}\calendar_masha.exe"; Tasks: desktopicon
 
 [Run]
 #if Redist != ""
 Filename: "{tmp}\{#Redist}"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing the Visual C++ runtime..."; Check: NeedsVcRedist; Flags: waituntilterminated
 #endif
-Filename: "{app}\calendar_masha.exe"; Description: "Start Calendar Masha"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\calendar_masha.exe"; Description: "Start Masha's Calendar"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // Flutter's Windows runner needs the Visual C++ 2015-2022 runtime; most PCs have it, a fresh one may not.

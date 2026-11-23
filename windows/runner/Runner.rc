@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "org.nfa04" "\0"
-            VALUE "FileDescription", "calendar_masha" "\0"
+            VALUE "FileDescription", "Masha's Calendar" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "calendar_masha" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 org.nfa04. All rights reserved." "\0"
             VALUE "OriginalFilename", "calendar_masha.exe" "\0"
-            VALUE "ProductName", "calendar_masha" "\0"
+            VALUE "ProductName", "Masha's Calendar" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
