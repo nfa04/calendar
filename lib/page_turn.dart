@@ -52,6 +52,8 @@ class _TurningBookState extends State<_TurningBook> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _capture());
   }
 
+  static const _shootLimit = Duration(seconds: 2);
+
   Future<ui.Image?> _shoot(GlobalKey key, double ratio) async {
     final boundary =
         key.currentContext?.findRenderObject() as RenderRepaintBoundary?;
@@ -62,8 +64,11 @@ class _TurningBookState extends State<_TurningBook> {
     if (_disposed || !mounted) return;
     final ratio = MediaQuery.devicePixelRatioOf(context);
     try {
-      final front = await _shoot(_frontKey, ratio);
-      final back = await _shoot(_backKey, ratio);
+      // On the web a photo can hang for good once the browser is short of
+      // graphics memory; without a limit the turn would never start (nor
+      // end) and no further page could be turned.
+      final front = await _shoot(_frontKey, ratio).timeout(_shootLimit);
+      final back = await _shoot(_backKey, ratio).timeout(_shootLimit);
       if (_disposed) {
         front?.dispose();
         back?.dispose();

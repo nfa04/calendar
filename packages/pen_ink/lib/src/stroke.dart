@@ -166,9 +166,10 @@ class InkStroke {
   Path _build() {
     var pts = points;
     var pr = pressures;
-    // One round of Chaikin corner cutting turns the pen's sample points into
-    // a smooth curve.
-    if (pts.length > 2) {
+    // Two rounds of Chaikin corner cutting turn the pen's sample points into
+    // a smooth curve, even when the device reports few of them (a fast
+    // stroke, a low sample rate).
+    for (var round = 0; round < 2 && pts.length > 2; round++) {
       final o = <Offset>[pts.first];
       final q = pr == null ? null : <double>[pr.first];
       for (var i = 0; i < pts.length - 1; i++) {
