@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
-import 'calendar/caldav_provider.dart';
-import 'calendar/google_calendar_provider.dart';
+import 'calendar/accounts.dart';
 import 'calendar/offline_calendar.dart';
 import 'effects_settings.dart';
 import 'font_settings.dart';
@@ -12,7 +11,6 @@ import 'page_themes.dart';
 import 'photos.dart';
 import 'storage/planner_store.dart';
 import 'sync/adapters.dart';
-import 'sync/caldav_sync_backend.dart';
 import 'sync/google_sync_backend.dart';
 import 'sync/sync_engine.dart';
 import 'theme_settings.dart';
@@ -24,8 +22,7 @@ Future<void> main() async {
   final store = await PlannerStore.open();
   final notes = Notes(store, await store.loadNotes());
   final dayColors = await store.loadDayColors();
-  await CalDavProvider.instance.load();
-  await GoogleCalendarProvider.instance.load();
+  await CalendarAccounts.instance.load();
   CalendarOutbox.instance.attach(store);
   await FontSettings.instance.load();
   await ThemeSettings.instance.load();
@@ -36,10 +33,9 @@ Future<void> main() async {
   await NotesBook.instance.attach(store);
   await ThemeBook.instance.attach(store);
   await setUpSync(store, notes, dayColors);
-  SyncEngine.instance.backend = AutoSyncBackend([
-    CalDavSyncBackend(CalDavProvider.instance),
-    GoogleSyncBackend(GoogleCalendarProvider.instance),
-  ]);
+  // The notebook lives in the first account that is set up.
+  SyncEngine.instance.backend = AutoSyncBackend.of(
+      () => [for (final a in CalendarAccounts.instance.slots) a.sync]);
   runApp(CalendarApp(store: store, notes: notes, dayColors: dayColors));
 }
 

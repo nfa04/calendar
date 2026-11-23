@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 
 import 'package:file_picker/file_picker.dart';
 
+import 'package:flutter_contacts/flutter_contacts.dart' as contacts;
+
+import 'calendar/accounts.dart';
 import 'calendar/caldav_provider.dart';
-import 'calendar/google_calendar_provider.dart';
+import 'contact_accounts.dart';
 import 'calendar/calendar_service.dart';
 import 'effects_settings.dart';
 import 'sync/sync_engine.dart';
@@ -63,6 +66,16 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _addCalendar() async {
+    final made = await showDialog<bool>(
+      context: context,
+      builder: (_) => _NewCalendarDialog(
+          targets: _service.creatableTargets,
+          unset: _service.kindsWithoutAccount),
+    );
+    if (made == true) _load();
+  }
+
   Future<void> _toggle(CalendarInfo c, bool value) async {
     setState(() => value ? _visible.add(c.id) : _visible.remove(c.id));
     await _service.setCalendarVisible(c.id, value);
@@ -89,10 +102,19 @@ class _SettingsPageState extends State<SettingsPage> {
           const _EffectsSection(),
           const _InkSection(),
           const _FontSection(),
-          _CalDavSection(onChanged: _load),
-          _GoogleSection(onChanged: _load),
+          _AccountsSection(onChanged: _load),
           const _SyncSection(),
+          const _ContactAccountsSection(),
+          if (_service.canWriteAttendees) const _InvitesSection(),
           ..._body(),
+          if (!_loading && _service.creatableTargets.isNotEmpty)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              leading: const Icon(Icons.add),
+              title: Text(tr('Add calendar')),
+              subtitle: Text(tr('A new, empty calendar in an account of your choice')),
+              onTap: _addCalendar,
+            ),
           if (_calendars.any((c) => !c.readOnly))
             _DefaultCalendar(calendars: _calendars),
         ],
@@ -357,8 +379,22 @@ class _DefaultCalendarState extends State<_DefaultCalendar> {
             for (final c in writable)
               DropdownMenuItem(
                   value: c.id,
-                  child: Text('${c.name}${c.accountName == null ? '' : ' (${c.accountName})'}',
-                      overflow: TextOverflow.ellipsis)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Container(
+                      width: 6,
+                      height: 11,
+                      margin: const EdgeInsets.only(right: 5),
+                      decoration: BoxDecoration(
+                        color: c.color ?? Colors.grey,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    Flexible(
+                      child: Text(
+                          '${c.name}${c.accountName == null ? '' : ' (${c.accountName})'}',
+                          overflow: TextOverflow.ellipsis),
+                    ),
+                  ])),
           ],
           onChanged: (v) {
             setState(() => _id = v);
@@ -370,132 +406,144 @@ class _DefaultCalendarState extends State<_DefaultCalendar> {
   }
 }
 
-/// CalDAV account: server address, user name and (app) password.
-class _CalDavSection extends StatefulWidget {
-  const _CalDavSection({required this.onChanged});
+/// All calendar accounts (CalDAV and Google), with buttons to add more.
+class _AccountsSection extends StatefulWidget {
+  const _AccountsSection({required this.onChanged});
   final VoidCallback onChanged;
 
   @override
-  State<_CalDavSection> createState() => _CalDavSectionState();
+  State<_AccountsSection> createState() => _AccountsSectionState();
 }
 
-class _CalDavSectionState extends State<_CalDavSection> {
-  final _dav = CalDavProvider.instance;
+class _AccountsSectionState extends State<_AccountsSection> {
+  final _accounts = CalendarAccounts.instance;
 
-  Future<void> _edit() async {
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => _CalDavDialog(initial: _dav.config),
-    );
-    if (saved == true) {
-      // A different server has a different copy of the notebook.
-      await SyncEngine.instance.reset();
-      SyncEngine.instance.syncNow();
-      if (!mounted) return;
-      setState(() {});
-      widget.onChanged();
-    }
+  /// The Google account being signed in, so the tap can cancel it.
+  CalendarAccount? _signingIn;
+
+  /// The notebook is kept in one account; a different one means a different
+  /// copy, so sync starts over when that account changes.
+  Future<void> _notebookMayHaveChanged(CalendarAccount? before) async {
+    if (identical(before, _accounts.notebook)) return;
+    await SyncEngine.instance.reset();
+    SyncEngine.instance.syncNow();
   }
 
-  Future<void> _remove() async {
-    await _dav.save(null);
-    await SyncEngine.instance.setEnabled(false);
-    await SyncEngine.instance.reset();
+  void _changed() {
     if (!mounted) return;
     setState(() {});
     widget.onChanged();
   }
 
+  Future<void> _addCalDav([CalendarAccount? existing]) async {
+    final before = _accounts.notebook;
+    final account = existing ?? _accounts.blank(AccountKind.caldav);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _CalDavDialog(account: account, initial: account.dav!.config),
+    );
+    if (saved != true) return;
+    await _accounts.keep(account);
+    await _notebookMayHaveChanged(before);
+    _changed();
+  }
+
+  Future<void> _addGoogle() async {
+    final account = _signingIn;
+    if (account != null) {
+      // Tapped again while the browser is open: give up.
+      await account.google!.cancelSignIn();
+      return;
+    }
+    final before = _accounts.notebook;
+    final blank = _accounts.blank(AccountKind.google);
+    setState(() => _signingIn = blank);
+    String? problem;
+    try {
+      if (await blank.google!.signIn()) {
+        if (_accounts.isDuplicate(blank, email: blank.google!.email)) {
+          await blank.google!.signOut();
+          problem = tr('This account is already added.');
+        } else {
+          await _accounts.keep(blank);
+          await _notebookMayHaveChanged(before);
+        }
+      }
+    } on CalendarException catch (e) {
+      problem = e.message;
+    } catch (e) {
+      problem = 'Google sign-in failed: $e';
+    }
+    if (!mounted) return;
+    setState(() => _signingIn = null);
+    if (problem != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(problem)));
+    }
+    widget.onChanged();
+  }
+
+  Future<void> _remove(CalendarAccount account) async {
+    final wasNotebook = identical(account, _accounts.notebook);
+    await _accounts.remove(account);
+    if (wasNotebook) {
+      if (account.dav != null) await SyncEngine.instance.setEnabled(false);
+      await SyncEngine.instance.reset();
+      SyncEngine.instance.syncNow();
+    }
+    _changed();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final c = _dav.config;
+    final google = _accounts.slots.firstWhere((a) => a.google != null).google!;
+    final googleSupported = google.supported;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(24, 16, 24, 4),
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 4),
           child: Text(tr('ACCOUNTS'),
-              style: TextStyle(
+              style: const TextStyle(
                   fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
         ),
+        for (final a in _accounts.set)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            leading: Icon(a.dav != null
+                ? Icons.cloud_sync_outlined
+                : Icons.event_outlined),
+            title: Text(a.label),
+            subtitle: Text(a.google?.lastError ?? a.detail),
+            isThreeLine: a.google?.lastError != null,
+            onTap: a.dav != null ? () => _addCalDav(a) : null,
+            trailing: IconButton(
+                tooltip: a.dav != null ? tr('Remove account') : tr('Sign out'),
+                icon: const Icon(Icons.close),
+                onPressed: () => _remove(a)),
+          ),
         ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-          leading: const Icon(Icons.cloud_sync_outlined),
-          title: Text(c == null ? tr('Add a calendar account') : c.username),
-          subtitle: Text(c == null
-              ? tr('iCloud, Fastmail, Nextcloud and others')
-              : c.url),
-          onTap: _edit,
-          trailing: c == null
-              ? null
-              : IconButton(
-                  tooltip: tr('Remove account'),
-                  icon: const Icon(Icons.close),
-                  onPressed: _remove),
+          leading: const Icon(Icons.add),
+          title: Text(tr('Add a calendar account')),
+          subtitle: Text(tr('iCloud, Fastmail, Nextcloud and others')),
+          onTap: () => _addCalDav(),
         ),
+        // Hidden in builds without a Google client id.
+        if (googleSupported)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            leading: const Icon(Icons.add),
+            title: Text(tr('Add Google Calendar')),
+            subtitle: Text(tr('Sign in with your Google account')),
+            onTap: _addGoogle,
+            trailing: _signingIn == null
+                ? null
+                : const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2)),
+          ),
       ],
-    );
-  }
-}
-
-/// Google Calendar: sign in with a Google account (OAuth).
-class _GoogleSection extends StatefulWidget {
-  const _GoogleSection({required this.onChanged});
-  final VoidCallback onChanged;
-
-  @override
-  State<_GoogleSection> createState() => _GoogleSectionState();
-}
-
-class _GoogleSectionState extends State<_GoogleSection> {
-  final _google = GoogleCalendarProvider.instance;
-  bool _busy = false;
-
-  Future<void> _signIn() async {
-    setState(() => _busy = true);
-    try {
-      await _google.signIn();
-    } on CalendarException catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(e.message)));
-      }
-    }
-    if (!mounted) return;
-    setState(() => _busy = false);
-    widget.onChanged();
-  }
-
-  Future<void> _signOut() async {
-    await _google.signOut();
-    if (!mounted) return;
-    setState(() {});
-    widget.onChanged();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // Hidden in builds without a Google client id.
-    if (!_google.supported && !_google.signedIn) return const SizedBox.shrink();
-    final signedIn = _google.signedIn;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-      leading: const Icon(Icons.event_outlined),
-      title: Text(signedIn ? (_google.email ?? tr('Google account')) : tr('Add Google Calendar')),
-      subtitle: Text(signedIn
-          ? (_google.lastError ?? 'Google Calendar')
-          : tr('Sign in with your Google account')),
-      isThreeLine: signedIn && _google.lastError != null,
-      onTap: signedIn ? null : _busy ? _google.cancelSignIn : _signIn,
-      trailing: _busy
-          ? const SizedBox(
-              width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-          : signedIn
-              ? IconButton(
-                  tooltip: tr('Sign out'),
-                  icon: const Icon(Icons.close),
-                  onPressed: _signOut)
-              : null,
     );
   }
 }
@@ -557,7 +605,10 @@ const _presets = <_Preset>[
 ];
 
 class _CalDavDialog extends StatefulWidget {
-  const _CalDavDialog({this.initial});
+  const _CalDavDialog({required this.account, this.initial});
+
+  /// Where the login is saved.
+  final CalendarAccount account;
   final CalDavConfig? initial;
 
   @override
@@ -626,8 +677,13 @@ class _CalDavDialogState extends State<_CalDavDialog> {
       _error = null;
     });
     try {
-      await CalDavProvider.instance.test(config);
-      await CalDavProvider.instance.save(config);
+      if (CalendarAccounts.instance.isDuplicate(widget.account,
+          url: config.url, user: config.username)) {
+        throw CalendarException(tr('This account is already added.'));
+      }
+      final dav = widget.account.dav!;
+      await dav.test(config);
+      await dav.save(config);
       if (mounted) Navigator.pop(context, true);
     } on CalendarException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -727,11 +783,33 @@ class _EffectsSection extends StatelessWidget {
           ),
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Slide pages instead')),
+            subtitle: Text(tr(
+                'Pages follow a finger or the mouse sideways, as on a phone')),
+            value: fx.pageSlide,
+            onChanged: fx.setPageSlide,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
             title: Text(tr('Paper texture')),
             subtitle: Text(
-                tr('Paper grain, stacked page edges and a shadow in the binding')),
+                tr('Paper grain and a shadow in the binding')),
             value: fx.paperTexture,
             onChanged: fx.setPaperTexture,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Page edges')),
+            subtitle: Text(tr('Stacked page edges at the sides and bottom, like a book')),
+            value: fx.pageEdges,
+            onChanged: fx.setPageEdges,
+          ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(tr('Outline around today')),
+            subtitle: Text(tr('Frame the current day, besides the dot before its number')),
+            value: fx.todayOutline,
+            onChanged: fx.setTodayOutline,
           ),
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
@@ -851,6 +929,247 @@ class _SyncSection extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// Chooses which contact accounts feed the people picker, e.g. to leave out
+/// a work account and only suggest private contacts.
+class _ContactAccountsSection extends StatefulWidget {
+  const _ContactAccountsSection();
+
+  @override
+  State<_ContactAccountsSection> createState() =>
+      _ContactAccountsSectionState();
+}
+
+class _ContactAccountsSectionState extends State<_ContactAccountsSection> {
+  List<contacts.Account>? _accounts;
+  Set<String> _off = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (!contactsSupported) return;
+    try {
+      final status = await contacts.FlutterContacts.permissions
+          .request(contacts.PermissionType.read);
+      if (status != contacts.PermissionStatus.granted &&
+          status != contacts.PermissionStatus.limited) {
+        return;
+      }
+      final accounts = await contacts.FlutterContacts.accounts.getAll();
+      final off = await disabledContactAccounts();
+      if (!mounted) return;
+      setState(() {
+        _accounts = accounts;
+        _off = off;
+      });
+    } catch (e) {
+      debugPrint('Could not list contact accounts: $e');
+    }
+  }
+
+  String _title(contacts.Account a) {
+    if (a.name.isNotEmpty) return a.name;
+    return a.type.isNotEmpty ? a.type : tr('On this device');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accounts = _accounts;
+    if (accounts == null || accounts.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+          child: Text(tr('CONTACT ACCOUNTS'),
+              style: const TextStyle(
+                  fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
+        ),
+        for (final a in accounts)
+          SwitchListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(_title(a)),
+            subtitle: a.type.isNotEmpty && a.type != a.name ? Text(a.type) : null,
+            value: !_off.contains(contactAccountKey(a)),
+            onChanged: (v) async {
+              final key = contactAccountKey(a);
+              setState(() => v ? _off.remove(key) : _off.add(key));
+              await setContactAccountEnabled(key, v);
+            },
+          ),
+      ],
+    );
+  }
+}
+
+/// Whether adding people to an event really invites them.
+class _InvitesSection extends StatefulWidget {
+  const _InvitesSection();
+
+  @override
+  State<_InvitesSection> createState() => _InvitesSectionState();
+}
+
+class _InvitesSectionState extends State<_InvitesSection> {
+  bool _on = false;
+
+  @override
+  void initState() {
+    super.initState();
+    CalendarService.instance.sendInvites().then((v) {
+      if (mounted) setState(() => _on = v);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+      title: Text(tr('Send invites')),
+      subtitle: Text(tr(
+          'Off: people you add are only noted in the event, nobody is emailed.')),
+      value: _on,
+      onChanged: (v) {
+        setState(() => _on = v);
+        CalendarService.instance.setSendInvites(v);
+      },
+    );
+  }
+}
+
+/// Asks for a name, an account and a colour, then creates the calendar.
+class _NewCalendarDialog extends StatefulWidget {
+  const _NewCalendarDialog({required this.targets, required this.unset});
+
+  /// Where a calendar can be made now, and the kinds of account to set up
+  /// first (shown greyed out).
+  final List<CalendarTarget> targets;
+  final List<AccountKind> unset;
+
+  @override
+  State<_NewCalendarDialog> createState() => _NewCalendarDialogState();
+}
+
+class _NewCalendarDialogState extends State<_NewCalendarDialog> {
+  static const _colors = [
+    '#D50000', '#F4511E', '#F6BF26', '#33B679', '#039BE5', '#7986CB', '#8E24AA', '#616161',
+  ];
+
+  final _name = TextEditingController();
+  late String _target = widget.targets.first.id;
+  String _color = _colors[4];
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _create() async {
+    if (_name.text.trim().isEmpty) {
+      setState(() => _error = tr('Give the calendar a name.'));
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await CalendarService.instance.createCalendar(
+          name: _name.text, colorHex: _color, target: _target);
+      if (mounted) Navigator.pop(context, true);
+    } on CalendarException catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = tr(e.message);
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = '$e';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(tr('Add calendar')),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          TextField(
+            controller: _name,
+            autofocus: true,
+            enabled: !_busy,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(labelText: tr('Name')),
+            onSubmitted: (_) => _create(),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<String>(
+            initialValue: _target,
+            isExpanded: true,
+            decoration: InputDecoration(labelText: tr('Create in')),
+            items: [
+              for (final t in widget.targets)
+                DropdownMenuItem(
+                    value: t.id,
+                    child: Text(t.label, overflow: TextOverflow.ellipsis)),
+              for (final k in widget.unset)
+                DropdownMenuItem(
+                  value: k.name,
+                  enabled: false,
+                  child: Text(
+                      '${k == AccountKind.caldav ? 'CalDAV' : 'Google'} – ${tr('set up the account first')}',
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Color(0xFF9A9A9F))),
+                ),
+            ],
+            onChanged: _busy ? null : (t) => setState(() => _target = t ?? _target),
+          ),
+          const SizedBox(height: 16),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final c in _colors)
+              InkResponse(
+                onTap: _busy ? null : () => setState(() => _color = c),
+                child: CircleAvatar(
+                  radius: 14,
+                  backgroundColor: _SettingsPageState._color(c),
+                  child: _color == c
+                      ? const Icon(Icons.check, size: 16, color: Colors.white)
+                      : null,
+                ),
+              ),
+          ]),
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ],
+        ]),
+      ),
+      actions: [
+        TextButton(
+            onPressed: _busy ? null : () => Navigator.pop(context),
+            child: Text(tr('Cancel'))),
+        FilledButton(
+            onPressed: _busy ? null : _create,
+            child: _busy
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : Text(tr('Create'))),
+      ],
     );
   }
 }

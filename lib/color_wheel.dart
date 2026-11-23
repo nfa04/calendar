@@ -19,11 +19,10 @@ class _ColorWheelDialog extends StatefulWidget {
 
 class _ColorWheelDialogState extends State<_ColorWheelDialog> {
   static const double _size = 220;
-  // A dark colour would open the wheel at no brightness (a black disc), so it
-  // opens as bright as possible with the hue it has.
-  late HSVColor _hsv = _openedAs(HSVColor.fromColor(widget.initial));
-
-  static HSVColor _openedAs(HSVColor c) => c.value < 0.35 ? c.withValue(1) : c;
+  // Opens on exactly the current colour so the ring marks where it sits; the
+  // wheel itself is never painted darker than _minShade so it stays readable.
+  late HSVColor _hsv = HSVColor.fromColor(widget.initial);
+  static const double _minShade = 0.3;
 
   void _pick(Offset local) {
     const r = _size / 2;
@@ -57,7 +56,7 @@ class _ColorWheelDialogState extends State<_ColorWheelDialog> {
                 child: Stack(children: [
                   CustomPaint(
                       size: const Size(_size, _size),
-                      painter: _WheelPainter(_hsv.value)),
+                      painter: _WheelPainter(math.max(_hsv.value, _minShade))),
                   Positioned(
                     left: marker.dx - 9,
                     top: marker.dy - 9,

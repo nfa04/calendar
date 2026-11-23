@@ -55,7 +55,7 @@ void main() {
   ]) {
     for (final perDay in [0, 2, 8]) {
       testWidgets(
-        '$device: focused day keeps its size under the keyboard ($perDay events/day)',
+        '$device: day being typed in stays in view above the keyboard ($perDay events/day)',
         (tester) async {
           CalendarService.instance = CalendarService(_FakeCalendar(perDay));
           SharedPreferences.setMockInitialValues({});
@@ -87,17 +87,34 @@ void main() {
             FocusManager.instance.primaryFocus?.unfocus();
             await tester.pumpAndSettle();
             final notes = field.isOdd ? field : field + 1;
+            // A busy week scrolls: bring the day into view, as a finger would.
+            await tester.ensureVisible(find.byType(TextField).at(field));
+            await tester.pumpAndSettle();
             final normal = tester
                 .getRect(find.byType(TextField).at(notes))
                 .height;
             await tester.tap(find.byType(TextField).at(field));
+            expect(tester.getRect(find.byType(TextField).at(field)).top, greaterThanOrEqualTo(0));
             await tester.pump();
             tester.view.viewInsets = FakeViewPadding(bottom: kb * 2.625);
             await tester.pumpAndSettle();
-            // The day being typed in keeps its size and sits above the keyboard.
+            // The keyboard stays up: the field still has the focus.
+            final editable = find.descendant(
+                of: find.byType(TextField).at(field),
+                matching: find.byType(EditableText));
+            expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
+            // The notes being typed in never shrink, have room for a few
+            // lines and sit fully above the keyboard, below the page's top.
             final r = tester.getRect(find.byType(TextField).at(notes));
-            expect(r.height, closeTo(normal, 1));
+            expect(r.height, greaterThanOrEqualTo(normal - 1));
+            expect(r.height, greaterThanOrEqualTo(3 * 24));
+            expect(r.top, greaterThanOrEqualTo(0));
             expect(r.bottom, lessThanOrEqualTo(size.height / 2.625 - kb));
+          }
+
+          // Every event of an ordinary week is on the page (or a scroll away).
+          if (perDay == 2) {
+            expect(find.textContaining('Event 1'), findsNWidgets(7));
           }
 
           await run(7, 300);

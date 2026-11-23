@@ -2,15 +2,41 @@
 // Informal "du" throughout.
 
 const deMonths = [
-  'Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
-  'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember',
+  'Januar',
+  'Februar',
+  'März',
+  'April',
+  'Mai',
+  'Juni',
+  'Juli',
+  'August',
+  'September',
+  'Oktober',
+  'November',
+  'Dezember',
 ];
 const deDays = [
-  'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag',
+  'Montag',
+  'Dienstag',
+  'Mittwoch',
+  'Donnerstag',
+  'Freitag',
+  'Samstag',
+  'Sonntag',
 ];
 const deShortMonths = [
-  'Jan.', 'Feb.', 'März', 'Apr.', 'Mai', 'Juni',
-  'Juli', 'Aug.', 'Sep.', 'Okt.', 'Nov.', 'Dez.',
+  'Jan.',
+  'Feb.',
+  'März',
+  'Apr.',
+  'Mai',
+  'Juni',
+  'Juli',
+  'Aug.',
+  'Sep.',
+  'Okt.',
+  'Nov.',
+  'Dez.',
 ];
 const deShortDays = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
@@ -19,20 +45,29 @@ const deStrings = <String, String>{
   'Calendar': 'Kalender',
   'START TIME': 'BEGINN',
   'END TIME': 'ENDE',
-  'Could not add event: {error}': 'Termin konnte nicht hinzugefügt werden: {error}',
+  'Could not add event: {error}':
+      'Termin konnte nicht hinzugefügt werden: {error}',
   'All day': 'Ganztägig',
   '+ time': '+ Zeit',
   'New event…': 'Neuer Termin…',
   'Calendar: {name}': 'Kalender: {name}',
+  'read-only': 'schreibgeschützt',
+  'No contact found for {name}': 'Kein Kontakt für {name} gefunden',
+  'Send invites': 'Einladungen senden',
+  'Off: people you add are only noted in the event, nobody is emailed.': 'Aus: Hinzugefügte Personen werden nur im Termin vermerkt, niemand erhält eine E-Mail.',
+  'No email address': 'Keine E-Mail-Adresse',
+  'No contact found': 'Kein Kontakt gefunden',
   'default': 'Standard',
   'People': 'Personen',
   'Add event': 'Termin hinzufügen',
   'Enter an email address': 'Gib eine E-Mail-Adresse ein',
-  'Search contacts or enter an email': 'Kontakte suchen oder E-Mail eingeben',
+  'Search contacts, or enter a name or email':
+      'Kontakte suchen oder Name / E-Mail eingeben',
   'CONTACTS': 'KONTAKTE',
+  'CONTACT ACCOUNTS': 'KONTAKTKONTEN',
+  'On this device': 'Auf diesem Gerät',
   'RECENT': 'ZULETZT',
-  'Allow contacts access in system settings to search your contacts.':
-      'Erlaube den Zugriff auf Kontakte in den Systemeinstellungen, um deine Kontakte zu durchsuchen.',
+  'Allow contacts access in system settings to search your contacts.': 'Erlaube den Zugriff auf Kontakte in den Systemeinstellungen, um deine Kontakte zu durchsuchen.',
   'Done': 'Fertig',
   'Edit event': 'Termin bearbeiten',
   'Title': 'Titel',
@@ -41,6 +76,7 @@ const deStrings = <String, String>{
   'Location': 'Ort',
   'Notes': 'Notizen',
   'No guests': 'Keine Gäste',
+  'No people': 'Keine Personen',
   'Guests': 'Gäste',
   'Really delete': 'Wirklich löschen',
   'Keep': 'Behalten',
@@ -50,15 +86,15 @@ const deStrings = <String, String>{
   '(No title)': '(Kein Titel)',
   'Open week': 'Woche öffnen',
   'Calendar problem: {error}': 'Kalenderproblem: {error}',
-  'Could not change event: {error}': 'Termin konnte nicht geändert werden: {error}',
+  'Could not change event: {error}':
+      'Termin konnte nicht geändert werden: {error}',
   'With: {names}': 'Mit: {names}',
 
   // Colour and notes pages
   'Pick a color': 'Farbe wählen',
   'Use': 'Übernehmen',
   'Delete this page?': 'Diese Seite löschen?',
-  'Its writing, text and photos go with it, on every synced device.':
-      'Handschrift, Text und Fotos werden mitgelöscht, auf allen synchronisierten Geräten.',
+  'Its writing, text and photos go with it, on every synced device.': 'Handschrift, Text und Fotos werden mitgelöscht, auf allen synchronisierten Geräten.',
   'Add a page': 'Seite hinzufügen',
   'Page options': 'Seitenoptionen',
   'Add a photo': 'Foto hinzufügen',
@@ -74,13 +110,14 @@ const deStrings = <String, String>{
   'Device calendars are only available on Android and iOS.':
       'Gerätekalender gibt es nur auf Android und iOS.',
   'Retry': 'Erneut versuchen',
-  'Allow calendar access to choose which calendars to show.':
-      'Erlaube den Kalenderzugriff, um auszuwählen, welche Kalender angezeigt werden.',
+  'Allow calendar access to choose which calendars to show.': 'Erlaube den Kalenderzugriff, um auszuwählen, welche Kalender angezeigt werden.',
   'Allow access': 'Zugriff erlauben',
-  'No calendars found on this device.': 'Auf diesem Gerät wurden keine Kalender gefunden.',
+  'No calendars found on this device.':
+      'Auf diesem Gerät wurden keine Kalender gefunden.',
   'Other': 'Andere',
   'CALENDARS': 'KALENDER',
-  'Could not load that font file.': 'Diese Schriftdatei konnte nicht geladen werden.',
+  'Could not load that font file.':
+      'Diese Schriftdatei konnte nicht geladen werden.',
   'Remove font': 'Schrift entfernen',
   'FONT': 'SCHRIFT',
   'Import font file (.ttf, .otf)': 'Schriftdatei importieren (.ttf, .otf)',
@@ -98,7 +135,8 @@ const deStrings = <String, String>{
   'New events go to': 'Neue Termine kommen in',
   'ACCOUNTS': 'KONTEN',
   'Add a calendar account': 'Kalenderkonto hinzufügen',
-  'iCloud, Fastmail, Nextcloud and others': 'iCloud, Fastmail, Nextcloud und andere',
+  'iCloud, Fastmail, Nextcloud and others':
+      'iCloud, Fastmail, Nextcloud und andere',
   'Remove account': 'Konto entfernen',
   'Google account': 'Google-Konto',
   'Add Google Calendar': 'Google Kalender hinzufügen',
@@ -116,24 +154,30 @@ const deStrings = <String, String>{
   'Server address': 'Serveradresse',
   'Other / self-hosted': 'Andere / selbst gehostet',
   'Use an app-specific password, not your Apple ID password: '
-      'appleid.apple.com → Sign-In and Security → App-Specific Passwords.':
+          'appleid.apple.com → Sign-In and Security → App-Specific Passwords.':
       'Verwende ein app-spezifisches Passwort, nicht dein Apple-ID-Passwort: '
       'appleid.apple.com → Anmeldung und Sicherheit → App-spezifische Passwörter.',
-  "Create an app password for CalDAV in Fastmail's Privacy & Security settings.":
-      'Erstelle in den Fastmail-Einstellungen unter Datenschutz & Sicherheit ein App-Passwort für CalDAV.',
+  "Create an app password for CalDAV in Fastmail's Privacy & Security settings.": 'Erstelle in den Fastmail-Einstellungen unter Datenschutz & Sicherheit ein App-Passwort für CalDAV.',
   'Create an app password under Settings → Security.':
       'Erstelle ein App-Passwort unter Einstellungen → Sicherheit.',
-  'Create an app password in your Yahoo account security settings.':
-      'Erstelle in den Sicherheitseinstellungen deines Yahoo-Kontos ein App-Passwort.',
+  'Create an app password in your Yahoo account security settings.': 'Erstelle in den Sicherheitseinstellungen deines Yahoo-Kontos ein App-Passwort.',
   'Radicale, Baikal, Synology, SOGo and other CalDAV servers.':
       'Radicale, Baikal, Synology, SOGo und andere CalDAV-Server.',
   'PAPER AND EFFECTS': 'PAPIER UND EFFEKTE',
   'Page-turn animation': 'Umblätter-Animation',
   'Curl the page when paging through weeks, months and years':
       'Die Seite beim Blättern durch Wochen, Monate und Jahre einrollen',
+  'Slide pages instead': 'Seiten stattdessen schieben',
+  'Pages follow a finger or the mouse sideways, as on a phone':
+      'Die Seiten folgen wie beim Handy seitlich dem Finger oder der Maus',
   'Paper texture': 'Papierstruktur',
-  'Paper grain, stacked page edges and a shadow in the binding':
-      'Papiermaserung, gestapelte Seitenkanten und ein Schatten in der Bindung',
+  'Outline around today': 'Rahmen um heute',
+  'Frame the current day, besides the dot before its number': 'Den heutigen Tag zusätzlich zum Punkt vor der Zahl einrahmen',
+  'Paper grain and a shadow in the binding':
+      'Papiermaserung und ein Schatten in der Bindung',
+  'Page edges': 'Seitenkanten',
+  'Stacked page edges at the sides and bottom, like a book':
+      'Gestapelte Seitenkanten an den Seiten und unten, wie bei einem Buch',
   'Page-turn sound': 'Umblätter-Geräusch',
   'A paper rustle when a page turns': 'Ein Papierrascheln beim Umblättern',
   'Writing sound': 'Schreibgeräusch',
@@ -160,13 +204,15 @@ const deStrings = <String, String>{
   'SYNC': 'SYNC',
   'Sync the notebook': 'Notizbuch synchronisieren',
   'Handwriting, notes, photos and extra pages are kept in a '
-      'calendar called "Notebook data" on your account. '
-      'Please leave that calendar alone.':
+          'calendar called "Notebook data" on your account. '
+          'Please leave that calendar alone.':
       'Handschrift, Notizen, Fotos und zusätzliche Seiten werden in einem '
       'Kalender namens «Notebook data» in deinem Konto gespeichert. '
       'Bitte lass diesen Kalender in Ruhe.',
-  'Add a calendar account above first.': 'Füge zuerst oben ein Kalenderkonto hinzu.',
+  'Add a calendar account above first.':
+      'Füge zuerst oben ein Kalenderkonto hinzu.',
   'Sync now': 'Jetzt synchronisieren',
+  'Show less': 'Weniger anzeigen',
 
   // Export
   'Preparing the PDF…': 'PDF wird vorbereitet…',
@@ -175,7 +221,8 @@ const deStrings = <String, String>{
   "Couldn't make the PDF: {error}": 'PDF konnte nicht erstellt werden: {error}',
   'Export as PDF': 'Als PDF exportieren',
   'This week': 'Diese Woche',
-  'The month overview, then each of its weeks': 'Die Monatsübersicht, dann jede Woche des Monats',
+  'The month overview, then each of its weeks':
+      'Die Monatsübersicht, dann jede Woche des Monats',
   'Year {year}': 'Jahr {year}',
   'Overview of all twelve months': 'Übersicht aller zwölf Monate',
   'Notes pages': 'Notizseiten',
@@ -222,6 +269,8 @@ const deStrings = <String, String>{
   'Today': 'Heute',
   'Handwriting': 'Handschrift',
   'Calendars': 'Kalender',
+  'All': 'Alle',
+  'None': 'Keine',
   '+{n} more': '+{n} weitere',
   'NOTES': 'NOTIZEN',
   'Color wheel': 'Farbrad',
@@ -246,33 +295,40 @@ const deStrings = <String, String>{
   'Close': 'Schliessen',
 
   // Errors
-  'No calendar is available on this platform.': 'Auf dieser Plattform ist kein Kalender verfügbar.',
-  'Calendar access was not granted.': 'Der Kalenderzugriff wurde nicht erlaubt.',
+  'No calendar is available on this platform.':
+      'Auf dieser Plattform ist kein Kalender verfügbar.',
+  'Calendar access was not granted.':
+      'Der Kalenderzugriff wurde nicht erlaubt.',
   'The event could not be read.': 'Der Termin konnte nicht gelesen werden.',
-  'The server refused the request ({code}).': 'Der Server hat die Anfrage abgelehnt ({code}).',
+  'The server refused the request ({code}).':
+      'Der Server hat die Anfrage abgelehnt ({code}).',
   'Could not reach the server: {error}': 'Server nicht erreichbar: {error}',
   'Not allowed to {what} ({code}). Is the calendar read-only?':
       'Keine Berechtigung: {what} ({code}). Ist der Kalender schreibgeschützt?',
-  'Could not {what} (server said {code}).': '{what} fehlgeschlagen (Server antwortete {code}).',
-  'No writable CalDAV calendar was found.': 'Es wurde kein beschreibbarer CalDAV-Kalender gefunden.',
+  'Could not {what} (server said {code}).':
+      '{what} fehlgeschlagen (Server antwortete {code}).',
+  'No writable CalDAV calendar was found.':
+      'Es wurde kein beschreibbarer CalDAV-Kalender gefunden.',
   'The event was changed elsewhere. Reload and try again.':
       'Der Termin wurde anderswo geändert. Lade neu und versuche es erneut.',
-  'Wrong username or password.': 'Falscher Benutzername oder falsches Passwort.',
-  'Enter the full server address, https://…': 'Gib die vollständige Serveradresse ein, https://…',
+  'Wrong username or password.':
+      'Falscher Benutzername oder falsches Passwort.',
+  'Enter the full server address, https://…':
+      'Gib die vollständige Serveradresse ein, https://…',
   'The server did not answer like a CalDAV server. Check the address.':
       'Der Server antwortet nicht wie ein CalDAV-Server. Prüfe die Adresse.',
-  'No calendars were found on this account.': 'In diesem Konto wurden keine Kalender gefunden.',
+  'No calendars were found on this account.':
+      'In diesem Konto wurden keine Kalender gefunden.',
   'No CalDAV account is set up.': 'Es ist kein CalDAV-Konto eingerichtet.',
   'Too many redirects.': 'Zu viele Weiterleitungen.',
-  'Google access has expired ({error}). Sign in again in Settings.':
-      'Der Google-Zugriff ist abgelaufen ({error}). Melde dich in den Einstellungen erneut an.',
+  'Google access has expired ({error}). Sign in again in Settings.': 'Der Google-Zugriff ist abgelaufen ({error}). Melde dich in den Einstellungen erneut an.',
   'Google sign-in failed: {error}': 'Google-Anmeldung fehlgeschlagen: {error}',
   'Could not open the browser.': 'Der Browser konnte nicht geöffnet werden.',
-  'Google sign-in is not set up in this build (client id missing).':
-      'Die Google-Anmeldung ist in dieser Version nicht eingerichtet (Client-ID fehlt).',
-  'Google sign-in failed (state mismatch).': 'Google-Anmeldung fehlgeschlagen (State stimmt nicht überein).',
+  'Google sign-in is not set up in this build (client id missing).': 'Die Google-Anmeldung ist in dieser Version nicht eingerichtet (Client-ID fehlt).',
+  'Google sign-in failed (state mismatch).':
+      'Google-Anmeldung fehlgeschlagen (State stimmt nicht überein).',
   'Google did not return a long-lived sign-in. Remove the app under '
-      'myaccount.google.com/permissions and try again.':
+          'myaccount.google.com/permissions and try again.':
       'Google hat keine dauerhafte Anmeldung zurückgegeben. Entferne die App unter '
       'myaccount.google.com/permissions und versuche es erneut.',
   'Not signed in to Google.': 'Nicht bei Google angemeldet.',
@@ -280,12 +336,13 @@ const deStrings = <String, String>{
       'Kein Google-Kalender, in den du Termine eintragen kannst.',
   'The server refused {id}: too large for a calendar entry.':
       'Der Server hat {id} abgelehnt: zu gross für einen Kalendereintrag.',
-  'The server will not let this account write to the notebook ({code}).':
-      'Der Server erlaubt diesem Konto nicht, in das Notizbuch zu schreiben ({code}).',
-  'Could not save {id} (server said {code}).': '{id} konnte nicht gespeichert werden (Server antwortete {code}).',
+  'The server will not let this account write to the notebook ({code}).': 'Der Server erlaubt diesem Konto nicht, in das Notizbuch zu schreiben ({code}).',
+  'Could not save {id} (server said {code}).':
+      '{id} konnte nicht gespeichert werden (Server antwortete {code}).',
   '{id} is only partly uploaded; it will be picked up later.':
       '{id} ist erst teilweise hochgeladen; es wird später fortgesetzt.',
-  'Google would not let the app {what} ({code}).': 'Google hat es der App nicht erlaubt: {what} ({code}).',
+  'Google would not let the app {what} ({code}).':
+      'Google hat es der App nicht erlaubt: {what} ({code}).',
   'Could not {what}: {error}': '{what} fehlgeschlagen: {error}',
   'find the notebook calendar': 'Notizbuch-Kalender finden',
   'create the notebook calendar': 'Notizbuch-Kalender erstellen',
@@ -296,10 +353,54 @@ const deStrings = <String, String>{
   'read the event': 'Termin lesen',
   'save the event': 'Termin speichern',
   'delete the event': 'Termin löschen',
-  "You're offline. The change is saved on this device and will be sent to the calendar when the connection is back.":
-      'Du bist offline. Die Änderung ist auf diesem Gerät gespeichert und wird an den Kalender geschickt, sobald die Verbindung wieder da ist.',
+  "You're offline. The change is saved on this device and will be sent to the calendar when the connection is back.": 'Du bist offline. Die Änderung ist auf diesem Gerät gespeichert und wird an den Kalender geschickt, sobald die Verbindung wieder da ist.',
   'Could not send "{title}" to the calendar: {error}':
       '«{title}» konnte nicht an den Kalender geschickt werden: {error}',
-  'This event was already sent to the calendar. Reload and try again.':
-      'Dieser Termin wurde schon an den Kalender geschickt. Lade neu und versuche es nochmals.',
+  'This event was already sent to the calendar. Reload and try again.': 'Dieser Termin wurde schon an den Kalender geschickt. Lade neu und versuche es nochmals.',
+  // Event details
+  'Several days': 'Mehrere Tage',
+  'More details': 'Weitere Angaben',
+  'New event': 'Neuer Termin',
+  'Event details': 'Termindetails',
+  'Reminders': 'Erinnerungen',
+  "Calendar's default": 'Standard des Kalenders',
+  'Add a reminder': 'Erinnerung hinzufügen',
+  'At the start': 'Zu Beginn',
+  '{n} min before': '{n} Min. vorher',
+  '1 hour before': '1 Stunde vorher',
+  '{n} hours before': '{n} Stunden vorher',
+  '1 day before': '1 Tag vorher',
+  '{n} days before': '{n} Tage vorher',
+  '1 week before': '1 Woche vorher',
+  '{n} weeks before': '{n} Wochen vorher',
+  'Repeat': 'Wiederholen',
+  'Does not repeat': 'Keine Wiederholung',
+  'Every day': 'Jeden Tag',
+  'Every week': 'Jede Woche',
+  'Every month': 'Jeden Monat',
+  'Every year': 'Jedes Jahr',
+  'Repeats': 'Wiederholt sich',
+  'Custom repeat': 'Eigene Wiederholung',
+  "This calendar can't change how an existing event repeats.": 'Bei diesem Kalender lässt sich die Wiederholung eines bestehenden Termins nicht ändern.',
+  'Show as': 'Anzeigen als',
+  'Busy': 'Beschäftigt',
+  'Free': 'Frei',
+  'Link': 'Link',
+  'Open link': 'Link öffnen',
+  "Couldn't open the link.": 'Der Link liess sich nicht öffnen.',
+  'Google access has expired. Sign in again in Settings.': 'Der Google-Zugriff ist abgelaufen. Melde dich in den Einstellungen erneut an.',
+  'Add calendar': 'Kalender hinzufügen',
+  'A new, empty calendar in an account of your choice': 'Ein neuer, leerer Kalender in einem Konto deiner Wahl',
+  'Name': 'Name',
+  'Create in': 'Erstellen in',
+  'Create': 'Erstellen',
+  'This device': 'Dieses Gerät',
+  'Give the calendar a name.': 'Gib dem Kalender einen Namen.',
+  'Could not create the calendar': 'Der Kalender konnte nicht erstellt werden',
+  'This account cannot create calendars.': 'Dieses Konto kann keine Kalender erstellen.',
+  'This calendar account is not set up.': 'Dieses Kalenderkonto ist nicht eingerichtet.',
+  'No calendar account can create calendars.': 'Kein Kalenderkonto kann Kalender erstellen.',
+  'set up the account first': 'erst das Konto einrichten',
+  'This account is already added.': 'Dieses Konto ist bereits hinzugefügt.',
+  'The account of this calendar was removed.': 'Das Konto dieses Kalenders wurde entfernt.',
 };

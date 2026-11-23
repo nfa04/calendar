@@ -29,16 +29,25 @@ class EffectsSettings extends ChangeNotifier {
   EffectsSettings._();
   static final EffectsSettings instance = EffectsSettings._();
 
-  bool _pageTurn = true, _texture = true;
+  bool _pageTurn = true, _texture = true, _slide = false;
   bool _sounds = false, _haptics = true, _writing = false;
+  bool _todayOutline = false, _edges = true;
   PaperTone _tone = PaperTone.white;
   ThemeStyle _themeStyle = ThemeStyle.strip;
 
   /// Whether paging through weeks, months and years curls the page.
   bool get pageTurn => _pageTurn;
 
-  /// Grain on the paper, stacked page edges.
+  /// Whether pages slide sideways, following a finger or the mouse, instead
+  /// of curling over. Phones always slide.
+  bool get pageSlide => _slide;
+
+  /// Grain on the paper and a shadow in the binding.
   bool get paperTexture => _texture;
+
+  /// The stacked page edges down the sides and along the bottom that make
+  /// the spread look like a book.
+  bool get pageEdges => _edges;
 
   /// Paper rustle when turning a page.
   bool get sounds => _sounds;
@@ -46,6 +55,9 @@ class EffectsSettings extends ChangeNotifier {
   /// A pencil scratching as you write. Off unless asked for: it is a
   /// synthesised sound and not to everyone's taste.
   bool get writingSound => _writing;
+
+  /// Whether today's day is also framed with an outline, on top of the dot.
+  bool get todayOutline => _todayOutline;
 
   /// A light tap in the hand when a page turns.
   bool get haptics => _haptics;
@@ -59,10 +71,13 @@ class EffectsSettings extends ChangeNotifier {
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     _pageTurn = p.getBool('effect_page_turn') ?? true;
+    _slide = p.getBool('effect_page_slide') ?? false;
     _texture = p.getBool('effect_texture') ?? true;
+    _edges = p.getBool('effect_page_edges') ?? true;
     _sounds = p.getBool('effect_sounds') ?? false;
     _haptics = p.getBool('effect_haptics') ?? true;
     _writing = p.getBool('effect_writing_sound') ?? false;
+    _todayOutline = p.getBool('effect_today_outline') ?? false;
     _tone = PaperTone.values.firstWhere((t) => t.name == p.getString('paper_tone'),
         orElse: () => PaperTone.white);
     _themeStyle = ThemeStyle.values.firstWhere(
@@ -77,9 +92,12 @@ class EffectsSettings extends ChangeNotifier {
   }
 
   Future<void> setPageTurn(bool v) => _set('effect_page_turn', v, () => _pageTurn = v);
+  Future<void> setPageSlide(bool v) => _set('effect_page_slide', v, () => _slide = v);
   Future<void> setPaperTexture(bool v) => _set('effect_texture', v, () => _texture = v);
+  Future<void> setPageEdges(bool v) => _set('effect_page_edges', v, () => _edges = v);
   Future<void> setSounds(bool v) => _set('effect_sounds', v, () => _sounds = v);
   Future<void> setWritingSound(bool v) => _set('effect_writing_sound', v, () => _writing = v);
+  Future<void> setTodayOutline(bool v) => _set('effect_today_outline', v, () => _todayOutline = v);
   Future<void> setHaptics(bool v) => _set('effect_haptics', v, () => _haptics = v);
 
   Future<void> setTone(PaperTone t) async {

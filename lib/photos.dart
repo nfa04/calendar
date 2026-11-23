@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as im;
 
@@ -41,19 +42,29 @@ class PhotoPlacement {
   /// Width divided by height of the picture.
   final double aspect;
 
-  PhotoPlacement copyWith({double? x, double? y, double? width, double? rotation}) =>
-      PhotoPlacement(
-        id: id,
-        section: section,
-        x: x ?? this.x,
-        y: y ?? this.y,
-        width: width ?? this.width,
-        rotation: rotation ?? this.rotation,
-        aspect: aspect,
-      );
+  PhotoPlacement copyWith({
+    double? x,
+    double? y,
+    double? width,
+    double? rotation,
+  }) => PhotoPlacement(
+    id: id,
+    section: section,
+    x: x ?? this.x,
+    y: y ?? this.y,
+    width: width ?? this.width,
+    rotation: rotation ?? this.rotation,
+    aspect: aspect,
+  );
 
-  String toJson() => jsonEncode(
-      {'s': section, 'x': x, 'y': y, 'w': width, 'r': rotation, 'a': aspect});
+  String toJson() => jsonEncode({
+    's': section,
+    'x': x,
+    'y': y,
+    'w': width,
+    'r': rotation,
+    'a': aspect,
+  });
 
   static PhotoPlacement? fromJson(String id, String json) {
     try {
@@ -100,8 +111,10 @@ class PhotoBook extends ChangeNotifier {
     });
   }
 
-  List<PhotoPlacement> on(String section) =>
-      [for (final p in _placements.values) if (p.section == section) p];
+  List<PhotoPlacement> on(String section) => [
+    for (final p in _placements.values)
+      if (p.section == section) p,
+  ];
 
   PhotoPlacement? operator [](String id) => _placements[id];
 
@@ -110,8 +123,19 @@ class PhotoBook extends ChangeNotifier {
   /// The photo whose handles are showing, if any.
   String? selected;
 
+  /// Ticks when photos settle (added, let go of, removed, selected), not on
+  /// every frame of a drag: pages size their days from this, and resizing a
+  /// day while a finger moves the photo in it would fight the finger.
+  final laidOut = ValueNotifier(0);
+
+  /// Fingers currently down on photos. While any are, a pinch belongs to the
+  /// photo and must not also zoom the calendar.
+  int _fingers = 0;
+  bool get touched => _fingers > 0;
+
   void select(String? id) {
     selected = id;
+    laidOut.value++;
     notifyListeners();
   }
 
@@ -143,7 +167,10 @@ class PhotoBook extends ChangeNotifier {
   /// Sticks a new picture (already shrunk, see [shrink]) onto [section].
   Future<void> add(String section, Uint8List jpeg, double aspect) async {
     final rnd = math.Random();
-    final id = List.generate(8, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    final id = List.generate(
+      8,
+      (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
     final p = PhotoPlacement(
       id: id,
       section: section,
@@ -159,6 +186,7 @@ class PhotoBook extends ChangeNotifier {
     await _store?.savePhotoMeta(id, p.toJson());
     SyncEngine.instance.touch('photo/$id');
     SyncEngine.instance.touch('pmeta/$id');
+    laidOut.value++;
     notifyListeners();
   }
 
@@ -166,9 +194,19 @@ class PhotoBook extends ChangeNotifier {
   /// belongs to no page, so it syncs like the others but is never stuck on one.
   Future<String> addTheme(Uint8List jpeg, double aspect) async {
     final rnd = math.Random();
-    final id = List.generate(8, (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    final id = List.generate(
+      8,
+      (_) => rnd.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
     final p = PhotoPlacement(
-        id: id, section: themeSection, x: 0.5, y: 0.5, width: 1, rotation: 0, aspect: aspect);
+      id: id,
+      section: themeSection,
+      x: 0.5,
+      y: 0.5,
+      width: 1,
+      rotation: 0,
+      aspect: aspect,
+    );
     _placements[id] = p;
     _remember(id, jpeg);
     await _store?.savePhotoData(id, jpeg);
@@ -191,6 +229,7 @@ class PhotoBook extends ChangeNotifier {
   Future<void> commit(String id) async {
     final p = _placements[id];
     if (p == null) return;
+    laidOut.value++;
     await _store?.savePhotoMeta(id, p.toJson());
     SyncEngine.instance.touch('pmeta/$id');
   }
@@ -202,19 +241,23 @@ class PhotoBook extends ChangeNotifier {
     await _store?.savePhotoMeta(id, null); // also drops the picture
     SyncEngine.instance.touch('pmeta/$id');
     SyncEngine.instance.touch('photo/$id');
+    laidOut.value++;
     notifyListeners();
   }
 
   // --- Sync ----------------------------------------------------------------
 
   Iterable<String> get metaKeys => _placements.keys;
-  Future<List<String>> pictureKeys() async => await _store?.photoDataIds() ?? [];
+  Future<List<String>> pictureKeys() async =>
+      await _store?.photoDataIds() ?? [];
   String? metaJson(String id) => _placements[id]?.toJson();
   Future<Uint8List?> pictureBytes(String id) async =>
       _pictures[id] ?? await _store?.loadPhotoData(id);
 
   Future<void> applyMeta(String id, Uint8List? bytes) async {
-    final p = bytes == null ? null : PhotoPlacement.fromJson(id, utf8.decode(bytes));
+    final p = bytes == null
+        ? null
+        : PhotoPlacement.fromJson(id, utf8.decode(bytes));
     if (p == null) {
       _placements.remove(id);
       _pictures.remove(id);
@@ -223,6 +266,7 @@ class PhotoBook extends ChangeNotifier {
       _placements[id] = p;
       await _store?.savePhotoMeta(id, p.toJson());
     }
+    laidOut.value++;
     notifyListeners();
   }
 
@@ -251,7 +295,10 @@ class PhotoBook extends ChangeNotifier {
         ? im.copyResize(img, width: PhotoBook.maxEdge)
         : im.copyResize(img, height: PhotoBook.maxEdge);
   }
-  return (Uint8List.fromList(im.encodeJpg(img, quality: 80)), img.width / img.height);
+  return (
+    Uint8List.fromList(im.encodeJpg(img, quality: 80)),
+    img.width / img.height,
+  );
 }
 
 /// Lets the user choose a picture and returns it shrunk (JPEG and aspect),
@@ -264,7 +311,8 @@ Future<(Uint8List, double)?> pickPicture(BuildContext context) async {
       // iPhones and iPads shoot HEIC; ask for JPEG, which every part of the
       // app (and a PDF) can use.
       darwinOptions: const DarwinOptions(
-          assetRepresentationMode: DarwinAssetRepresentationMode.compatible),
+        assetRepresentationMode: DarwinAssetRepresentationMode.compatible,
+      ),
     );
     if (picked.isEmpty) return null;
     final raw = await picked.first.readAsBytes();
@@ -272,7 +320,9 @@ Future<(Uint8List, double)?> pickPicture(BuildContext context) async {
     if (small == null) throw 'not an image';
     return small;
   } catch (e) {
-    messenger.showSnackBar(SnackBar(content: Text(tr("Couldn't use that picture."))));
+    messenger.showSnackBar(
+      SnackBar(content: Text(tr("Couldn't use that picture."))),
+    );
     return null;
   }
 }
@@ -285,9 +335,18 @@ Future<void> addPhotoTo(BuildContext context, String section) async {
 
 /// The photos stuck on one page or day, above its text and below its ink.
 class SectionPhotos extends StatefulWidget {
-  const SectionPhotos({super.key, required this.section});
+  const SectionPhotos({
+    super.key,
+    required this.section,
+    this.keepInside = false,
+  });
 
   final String section;
+
+  /// Photos stay within the top and bottom of the area (phones, where the
+  /// day is sized to hold its photos, so where one sits on it doesn't
+  /// change the day's height).
+  final bool keepInside;
 
   @override
   State<SectionPhotos> createState() => _SectionPhotosState();
@@ -311,10 +370,12 @@ class _SectionPhotosState extends State<SectionPhotos> {
             children: [
               for (final p in photos)
                 _PhotoTile(
-                    key: ValueKey(p.id),
-                    placement: p,
-                    area: box.biggest,
-                    areaKey: _area),
+                  key: ValueKey(p.id),
+                  placement: p,
+                  area: box.biggest,
+                  areaKey: _area,
+                  keepInside: widget.keepInside,
+                ),
             ],
           ),
         );
@@ -327,12 +388,18 @@ class _SectionPhotosState extends State<SectionPhotos> {
 const photoBorder = 5.0;
 
 class _PhotoTile extends StatefulWidget {
-  const _PhotoTile(
-      {super.key, required this.placement, required this.area, required this.areaKey});
+  const _PhotoTile({
+    super.key,
+    required this.placement,
+    required this.area,
+    required this.areaKey,
+    this.keepInside = false,
+  });
 
   final PhotoPlacement placement;
   final Size area;
   final GlobalKey areaKey;
+  final bool keepInside;
 
   @override
   State<_PhotoTile> createState() => _PhotoTileState();
@@ -343,8 +410,29 @@ class _PhotoTileState extends State<_PhotoTile> {
   double _startWidth = 0, _startRotation = 0;
   // Handle drag: where the finger was relative to the photo's centre.
   Offset _handleFrom = Offset.zero;
+  // True while the corner handle is held, so the photo's own drag/pinch
+  // doesn't also move the photo.
+  bool _resizing = false;
 
   static const _selectColor = Color(0xFF3B82F6);
+
+  // Fingers down on this photo, so they are let go of if it disappears.
+  int _down = 0;
+  // Where the first finger came down: a drag is only recognised once the
+  // finger has moved a little, and the photo catches up with that bit.
+  Offset? _downAt;
+
+  void _finger(int d) {
+    if (_down + d < 0) return;
+    _down += d;
+    PhotoBook.instance._fingers += d;
+  }
+
+  @override
+  void dispose() {
+    PhotoBook.instance._fingers -= _down;
+    super.dispose();
+  }
 
   Offset? _pointer(Offset global) {
     final box = widget.areaKey.currentContext?.findRenderObject() as RenderBox?;
@@ -352,7 +440,24 @@ class _PhotoTileState extends State<_PhotoTile> {
   }
 
   Offset get _centre => Offset(
-      widget.placement.x * widget.area.width, widget.placement.y * widget.area.height);
+    widget.placement.x * widget.area.width,
+    _yOf(widget.placement) * widget.area.height,
+  );
+
+  /// Height of the photo [p] on this area, white edge included.
+  double _heightOf(PhotoPlacement p) {
+    final w = (p.width * widget.area.width).clamp(28.0, 4000.0);
+    return (w - 2 * photoBorder) / p.aspect + 2 * photoBorder;
+  }
+
+  /// [p]'s centre, as a fraction of the area's height: kept so the photo
+  /// stays inside, if it should and fits.
+  double _yOf(PhotoPlacement p) {
+    final areaH = widget.area.height;
+    final half = _heightOf(p) / 2;
+    if (!widget.keepInside || areaH <= 2 * half) return p.y.clamp(0.0, 1.0);
+    return p.y.clamp(half / areaH, 1 - half / areaH);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -364,77 +469,145 @@ class _PhotoTileState extends State<_PhotoTile> {
     final selected = book.selected == p.id;
     return Positioned(
       left: p.x * area.width - w / 2,
-      top: p.y * area.height - h / 2,
+      top: _yOf(p) * area.height - h / 2,
       width: w,
       height: h,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => book.select(selected ? null : p.id),
-        onScaleStart: (_) {
-          _startWidth = p.width;
-          _startRotation = p.rotation;
+      child: Listener(
+        onPointerDown: (e) {
+          if (_down == 0) _downAt = e.position;
+          _finger(1);
         },
-        onScaleUpdate: (d) => book.adjust(
-            p.id,
-            (c) => c.copyWith(
-                  x: (c.x + d.focalPointDelta.dx / area.width).clamp(0.0, 1.0),
-                  y: (c.y + d.focalPointDelta.dy / area.height).clamp(0.0, 1.0),
-                  width: (_startWidth * d.scale).clamp(_minWidth, 0.9),
-                  rotation: _startRotation + d.rotation,
-                )),
-        onScaleEnd: (_) => book.commit(p.id),
-        child: Transform.rotate(
-          angle: p.rotation,
-          child: Stack(clipBehavior: Clip.none, children: [
-            // The print, glued flat: a thin tight shadow.
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFDFCF8),
-                  boxShadow: [
-                    BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.35),
-                        blurRadius: 2,
-                        offset: const Offset(0.5, 1)),
-                    BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.1),
-                        blurRadius: 6,
-                        offset: const Offset(1, 2)),
-                  ],
+        onPointerUp: (_) => _finger(-1),
+        onPointerCancel: (_) => _finger(-1),
+        child: RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: {
+            TapGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                  TapGestureRecognizer.new,
+                  (r) => r.onTap = () => book.select(selected ? null : p.id),
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.all(photoBorder),
-                  child: Stack(fit: StackFit.expand, children: [
-                    bytes == null
-                        ? ColoredBox(color: Palette.rule)
-                        : Image.memory(bytes,
-                            fit: BoxFit.cover,
-                            cacheWidth: (w * 2).round(),
-                            gaplessPlayback: true),
-                    // The sheen of glossy paper.
-                    const DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          stops: [0, 0.45, 1],
-                          colors: [
-                            Color(0x33FFFFFF),
-                            Color(0x00FFFFFF),
-                            Color(0x1A000000),
-                          ],
+            // A selected photo takes the finger from the page's scrolling and
+            // swiping as soon as it moves; an unselected one lets the page
+            // scroll past it.
+            if (selected)
+              _EagerScale: GestureRecognizerFactoryWithHandlers<_EagerScale>(
+                _EagerScale.new,
+                _setUpScale,
+              )
+            else
+              ScaleGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<ScaleGestureRecognizer>(
+                    ScaleGestureRecognizer.new,
+                    _setUpScale,
+                  ),
+          },
+          child: Transform.rotate(
+            angle: p.rotation,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // The print, glued flat: a thin tight shadow.
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFDFCF8),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.35),
+                          blurRadius: 2,
+                          offset: const Offset(0.5, 1),
                         ),
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.1),
+                          blurRadius: 6,
+                          offset: const Offset(1, 2),
+                        ),
+                      ],
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(photoBorder),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          bytes == null
+                              ? ColoredBox(color: Palette.rule)
+                              : Image.memory(
+                                  bytes,
+                                  fit: BoxFit.cover,
+                                  cacheWidth: (w * 2).round(),
+                                  gaplessPlayback: true,
+                                ),
+                          // The sheen of glossy paper.
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                stops: [0, 0.45, 1],
+                                colors: [
+                                  Color(0x33FFFFFF),
+                                  Color(0x00FFFFFF),
+                                  Color(0x1A000000),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ]),
+                  ),
                 ),
-              ),
+                if (selected) ..._controls(context, w),
+              ],
             ),
-            if (selected) ..._controls(context, w),
-          ]),
+          ),
         ),
       ),
     );
+  }
+
+  /// Pinch to resize and turn, drag to move.
+  void _setUpScale(ScaleGestureRecognizer r) {
+    final book = PhotoBook.instance;
+    r
+      ..onStart = (d) {
+        _startWidth = widget.placement.width;
+        _startRotation = widget.placement.rotation;
+        final from = _downAt;
+        if (_resizing || from == null || d.pointerCount != 1) return;
+        final lost = d.focalPoint - from;
+        final area = widget.area;
+        book.adjust(
+          widget.placement.id,
+          (c) => c.copyWith(
+            x: (c.x + lost.dx / area.width).clamp(0.0, 1.0),
+            y: _yOf(c.copyWith(y: _yOf(c) + lost.dy / area.height)),
+          ),
+        );
+      }
+      ..onUpdate = (d) {
+        if (_resizing) return;
+        final area = widget.area;
+        book.adjust(
+          widget.placement.id,
+          (c) {
+            final sized = c.copyWith(
+              width: (_startWidth * d.scale).clamp(_minWidth, 0.9),
+              rotation: _startRotation + d.rotation,
+            );
+            return sized.copyWith(
+              x: (c.x + d.focalPointDelta.dx / area.width).clamp(0.0, 1.0),
+              y: _yOf(
+                sized.copyWith(
+                  y: _yOf(c) + d.focalPointDelta.dy / area.height,
+                ),
+              ),
+            );
+          },
+        );
+      }
+      ..onEnd = (_) => book.commit(widget.placement.id);
   }
 
   /// Smallest width, as a fraction of the page. The controls shrink to fit.
@@ -444,87 +617,129 @@ class _PhotoTileState extends State<_PhotoTile> {
     final bs = (w / 5).clamp(18.0, 26.0);
     final hs = (w / 3.5).clamp(20.0, 32.0);
     final p = widget.placement;
+    // Thumb-sized where the photo is big enough, never more than half of it.
+    final touch = math.max(hs, math.min(44.0, math.min(w, w / p.aspect) / 2));
     Widget button(IconData icon, String tip, VoidCallback onTap) => Tooltip(
-          message: tip,
-          child: GestureDetector(
-            onTap: onTap,
-            child: Container(
-              width: bs,
-              height: bs,
-              margin: const EdgeInsets.only(right: 2),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.94),
-                borderRadius: BorderRadius.circular(bs / 2),
-                boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 3)],
-              ),
-              child: Icon(icon, size: bs * 0.6, color: const Color(0xFF1C1C1E)),
-            ),
+      message: tip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: bs,
+          height: bs,
+          margin: const EdgeInsets.only(right: 2),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.94),
+            borderRadius: BorderRadius.circular(bs / 2),
+            boxShadow: const [
+              BoxShadow(color: Color(0x44000000), blurRadius: 3),
+            ],
           ),
-        );
+          child: Icon(icon, size: bs * 0.6, color: const Color(0xFF1C1C1E)),
+        ),
+      ),
+    );
     return [
       // The outline of what is selected.
       Positioned.fill(
         child: IgnorePointer(
           child: DecoratedBox(
             decoration: BoxDecoration(
-                border: Border.all(color: _selectColor, width: 1.5)),
+              border: Border.all(color: _selectColor, width: 1.5),
+            ),
           ),
         ),
       ),
       Positioned(
         left: 5,
         top: 5,
-        child: Row(children: [
-          button(Icons.fullscreen, tr('View'), () => _open(context)),
-          button(Icons.delete_outline, tr('Remove'), () => _confirmRemove(context)),
-          button(Icons.check, tr('Done'), () => PhotoBook.instance.select(null)),
-        ]),
+        child: Row(
+          children: [
+            button(Icons.fullscreen, tr('View'), () => _open(context)),
+            button(
+              Icons.delete_outline,
+              tr('Remove'),
+              () => _confirmRemove(context),
+            ),
+            button(
+              Icons.check,
+              tr('Done'),
+              () => PhotoBook.instance.select(null),
+            ),
+          ],
+        ),
       ),
-      // Drag the corner to make the photo bigger or smaller and turn it.
+      // Drag the corner to make the photo bigger or smaller and turn it. Raw
+      // pointer events, so no gesture contest with the photo's own pinch/drag
+      // can swallow it on a touch screen; the touch area is thumb-sized.
       Positioned(
-        right: 4,
-        bottom: 4,
+        // Kept inside the photo: a touch outside its box never reaches it.
+        right: 0,
+        bottom: 0,
         child: Tooltip(
           message: tr('Drag to resize'),
-          child: GestureDetector(
+          child: Listener(
             behavior: HitTestBehavior.opaque,
-            onPanStart: (d) {
-              final at = _pointer(d.globalPosition);
+            onPointerDown: (e) {
+              final at = _pointer(e.position);
               if (at == null) return;
+              _resizing = true;
               _handleFrom = at - _centre;
               _startWidth = p.width;
               _startRotation = p.rotation;
             },
-            onPanUpdate: (d) {
-              final at = _pointer(d.globalPosition);
-              if (at == null || _handleFrom.distance < 1) return;
+            onPointerMove: (e) {
+              final at = _pointer(e.position);
+              if (!_resizing || at == null || _handleFrom.distance < 1) return;
               final v = at - _centre;
               // How much further from (or nearer to) the middle than where
               // the finger started, and how far round it has swung.
               final scale = v.distance / _handleFrom.distance;
-              final turn = math.atan2(v.dy, v.dx) - math.atan2(_handleFrom.dy, _handleFrom.dx);
+              final turn =
+                  math.atan2(v.dy, v.dx) -
+                  math.atan2(_handleFrom.dy, _handleFrom.dx);
               PhotoBook.instance.adjust(
-                  p.id,
-                  (c) => c.copyWith(
-                      width: (_startWidth * scale).clamp(_minWidth, 0.9),
-                      rotation: _startRotation + turn));
+                p.id,
+                (c) => c.copyWith(
+                  width: (_startWidth * scale).clamp(_minWidth, 0.9),
+                  rotation: _startRotation + turn,
+                ),
+              );
             },
-            onPanEnd: (_) => PhotoBook.instance.commit(p.id),
-            child: Container(
-              width: hs,
-              height: hs,
-              decoration: BoxDecoration(
-                color: _selectColor,
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 2),
-                boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 3)],
+            onPointerUp: (_) => _endResize(p.id),
+            onPointerCancel: (_) => _endResize(p.id),
+            child: SizedBox(
+              width: touch,
+              height: touch,
+              child: Center(
+                child: Container(
+                  width: hs,
+                  height: hs,
+                  decoration: BoxDecoration(
+                    color: _selectColor,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 2),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x55000000), blurRadius: 3),
+                    ],
+                  ),
+                  child: Icon(
+                    Icons.open_in_full,
+                    size: hs * 0.47,
+                    color: Colors.white,
+                  ),
+                ),
               ),
-              child: Icon(Icons.open_in_full, size: hs * 0.47, color: Colors.white),
             ),
           ),
         ),
       ),
     ];
+  }
+
+  void _endResize(String id) {
+    if (!_resizing) return;
+    _resizing = false;
+    PhotoBook.instance.commit(id);
   }
 
   Future<void> _confirmRemove(BuildContext context) async {
@@ -534,8 +749,14 @@ class _PhotoTileState extends State<_PhotoTile> {
         title: Text(tr('Remove this photo?')),
         content: Text(tr('It is removed from every synced device too.')),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Keep'))),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Remove'))),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr('Keep')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr('Remove')),
+          ),
         ],
       ),
     );
@@ -550,17 +771,51 @@ class _PhotoTileState extends State<_PhotoTile> {
       builder: (_) => Dialog(
         backgroundColor: Colors.black,
         insetPadding: const EdgeInsets.all(12),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Flexible(
-              child: InteractiveViewer(child: Image.memory(bytes, fit: BoxFit.contain))),
-          Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: InteractiveViewer(
+                child: Image.memory(bytes, fit: BoxFit.contain),
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
                 onPressed: () => Navigator.pop(context),
-                child: Text(tr('Close'), style: TextStyle(color: Colors.white))),
-          ),
-        ]),
+                child: Text(tr('Close'), style: TextStyle(color: Colors.white)),
+              ),
+            ),
+          ],
+        ),
       ),
     );
+  }
+}
+
+/// A pinch/drag that wins as soon as a finger moves a little, before the
+/// page's scrolling or swiping (which wait for a longer move) can claim it.
+/// A tap still goes to the buttons on the photo, as it barely moves.
+class _EagerScale extends ScaleGestureRecognizer {
+  final _downAt = <int, Offset>{};
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _downAt[event.pointer] = event.position;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    super.handleEvent(event);
+    final from = _downAt[event.pointer];
+    if (event is PointerMoveEvent &&
+        from != null &&
+        (event.position - from).distance > 4) {
+      _downAt.clear();
+      resolve(GestureDisposition.accepted);
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _downAt.remove(event.pointer);
+    }
   }
 }
