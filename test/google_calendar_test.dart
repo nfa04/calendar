@@ -9,6 +9,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test("a calendar's default reminders: only the pop-ups", () {
+    expect(
+        GoogleCalendarProvider.popupReminders([
+          {'method': 'email', 'minutes': 1440},
+          {'method': 'popup', 'minutes': 30},
+          {'method': 'popup', 'minutes': 10},
+        ]),
+        [const Duration(minutes: 10), const Duration(minutes: 30)]);
+    expect(GoogleCalendarProvider.popupReminders(null), isEmpty);
+  });
+
   test('parses a timed event, skipping the user themself as a guest', () {
     final e = GoogleCalendarProvider.parseEvent({
       'id': 'abc',

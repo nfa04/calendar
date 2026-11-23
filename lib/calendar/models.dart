@@ -20,6 +20,7 @@ class CalendarInfo {
     this.colorHex,
     this.accountName,
     this.readOnly = false,
+    this.defaultReminders,
   });
 
   /// Opaque, provider-specific id. Stable for the lifetime of the calendar.
@@ -30,6 +31,11 @@ class CalendarInfo {
   /// Grouping label, e.g. the account the calendar belongs to.
   final String? accountName;
   final bool readOnly;
+
+  /// The reminders of events that use the calendar's default ones (their
+  /// [EventExtras.reminders] is null), where the backend has such defaults
+  /// (Google); null when not known.
+  final List<Duration>? defaultReminders;
 
   /// [colorHex] (`#RRGGBB` or `#AARRGGBB`) as a colour, if it parses.
   Color? get color {

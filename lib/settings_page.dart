@@ -12,6 +12,7 @@ import 'effects_settings.dart';
 import 'sync/sync_engine.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
+import 'reminders/reminders.dart';
 import 'theme_settings.dart';
 import 'l10n.dart';
 
@@ -106,6 +107,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const _SyncSection(),
           const _ContactAccountsSection(),
           if (_service.canWriteAttendees) const _InvitesSection(),
+          const _RemindersSection(),
           ..._body(),
           if (!_loading && _service.creatableTargets.isNotEmpty)
             ListTile(
@@ -1047,6 +1049,131 @@ class _InvitesSectionState extends State<_InvitesSection> {
         setState(() => _on = v);
         CalendarService.instance.setSendInvites(v);
       },
+    );
+  }
+}
+
+/// For each source of events (the device's calendars, each account):
+/// whether this app reminds of its events, or the source's own app. Also
+/// what this device can do with reminders, and a test.
+class _RemindersSection extends StatefulWidget {
+  const _RemindersSection();
+
+  @override
+  State<_RemindersSection> createState() => _RemindersSectionState();
+}
+
+class _RemindersSectionState extends State<_RemindersSection> {
+  final _reminders = Reminders.instance;
+  Map<String, bool> _fromApp = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _reminders.addListener(_load);
+    CalendarAccounts.instance.addListener(_load);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _reminders.removeListener(_load);
+    CalendarAccounts.instance.removeListener(_load);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final m = {
+      for (final s in _reminders.sources) s.key: await _reminders.fromApp(s.key),
+    };
+    if (mounted) setState(() => _fromApp = m);
+  }
+
+  void _say(String text) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(text)));
+
+  static String get _blocked =>
+      tr('Notifications are turned off for this app. Allow them in the system settings.');
+
+  /// The app that reminds when this one doesn't.
+  static String _ownApp(CalendarAccount? a) => switch (a?.kind) {
+        null => tr('Calendar app'),
+        AccountKind.google => 'Google Calendar',
+        AccountKind.caldav => tr('Its own app'),
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final d = _reminders.delivery;
+    final sources = _reminders.sources;
+    if (d == null || sources.isEmpty) return const SizedBox.shrink();
+    final anyFromApp = _fromApp.values.any((v) => v);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 4),
+          child: Text(tr('REMINDERS'),
+              style: const TextStyle(
+                  fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          child: Text(
+            [
+              tr('Choose which app reminds you of the events of each calendar. '
+                  "If you choose this app, turn off the other app's notifications, "
+                  'or you will be reminded twice.'),
+              d.firesWhenClosed
+                  ? tr('On this device reminders from this app come even when it is closed.')
+                  : tr('On this device reminders from this app only come while it is open.'),
+            ].join(' '),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        for (final s in sources)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, 4),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Text(s.label),
+                SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(value: true, label: Text(tr('This app'))),
+                    ButtonSegment(
+                        value: false,
+                        label: Text(_ownApp(CalendarAccounts.instance.set
+                            .where((a) => a.key == s.key)
+                            .firstOrNull))),
+                  ],
+                  selected: {_fromApp[s.key] ?? ReminderSource.fromAppByDefault(s.key)},
+                  onSelectionChanged: (v) async {
+                    final on = v.single;
+                    setState(() => _fromApp[s.key] = on);
+                    final allowed = await _reminders.setFromApp(s.key, on);
+                    if (!allowed && mounted) _say(_blocked);
+                  },
+                ),
+              ],
+            ),
+          ),
+        if (anyFromApp)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            leading: const Icon(Icons.notifications_active_outlined),
+            title: Text(tr('Send a test reminder')),
+            subtitle: Text(tr('Comes in 10 seconds')),
+            onTap: () async {
+              final allowed = await _reminders.sendTest();
+              if (mounted) _say(allowed ? tr('Test reminder in 10 seconds…') : _blocked);
+            },
+          ),
+      ],
     );
   }
 }

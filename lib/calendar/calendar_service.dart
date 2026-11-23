@@ -38,6 +38,10 @@ class CalendarService {
 
   static const _hiddenKey = 'hidden_calendar_ids';
 
+  /// Called after an event was created, changed or deleted here, or a
+  /// calendar shown or hidden (the reminder notifications listen).
+  static VoidCallback? onEventsChanged;
+
   /// Whether a calendar backend works on this platform.
   bool get isAvailable => _provider.isAvailable;
 
@@ -90,6 +94,7 @@ class CalendarService {
     visible ? _hidden.remove(calendarId) : _hidden.add(calendarId);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(_hiddenKey, _hidden.toList());
+    onEventsChanged?.call();
   }
 
   // --- Access ----------------------------------------------------------------
@@ -210,7 +215,7 @@ class CalendarService {
         tr('With: {names}', {'names': names}),
       ].join('\n');
     }
-    return _provider.createEvent(
+    final id = await _provider.createEvent(
       title: title,
       start: start,
       end: end,
@@ -223,6 +228,8 @@ class CalendarService {
           : const [],
       extras: extras,
     );
+    onEventsChanged?.call();
+    return id;
   }
 
   Future<void> updateEvent(
@@ -248,6 +255,7 @@ class CalendarService {
         location: location,
         attendees: attendees?.where((a) => !a.isNameOnly).toList(),
         extras: extras);
+    onEventsChanged?.call();
   }
 
   /// [event] with its reminders, repeat rule and link; as it is when they
@@ -264,6 +272,7 @@ class CalendarService {
   Future<void> deleteEvent(CalendarEvent event) async {
     await _requireAccess();
     await _provider.deleteEvent(event);
+    onEventsChanged?.call();
   }
 
   Future<void> _requireAccess() async {

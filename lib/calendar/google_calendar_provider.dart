@@ -515,6 +515,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
           colorHex: m['backgroundColor'] as String?,
           accountName: _email,
           readOnly: role == 'reader' || role == 'freeBusyReader',
+          defaultReminders: popupReminders(m['defaultReminders']),
         ));
       }
       page = json['nextPageToken'] as String?;
@@ -614,6 +615,15 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
         Duration(minutes: ((o as Map)['minutes'] as num? ?? 0).toInt()),
     ]..sort();
   }
+
+  /// A calendar's default reminders that Google shows as pop-ups (not the
+  /// emails).
+  @visibleForTesting
+  static List<Duration> popupReminders(Object? list) => [
+        for (final o in (list is List ? list : const []))
+          if (o is Map && (o['method'] ?? 'popup') == 'popup')
+            Duration(minutes: (o['minutes'] as num? ?? 0).toInt()),
+      ]..sort();
 
   /// The RRULE of a `recurrence` list, without "RRULE:".
   @visibleForTesting

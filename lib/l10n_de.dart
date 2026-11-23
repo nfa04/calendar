@@ -43,6 +43,7 @@ const deShortDays = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 const deStrings = <String, String>{
   // Calendar and event editing
   'Calendar': 'Kalender',
+  'Open': 'Öffnen',
   'START TIME': 'BEGINN',
   'END TIME': 'ENDE',
   'Could not add event: {error}':
@@ -270,6 +271,7 @@ const deStrings = <String, String>{
   'Menu': 'Menü',
   'Connect calendar': 'Kalender verbinden',
   'Today': 'Heute',
+  'Tomorrow': 'Morgen',
   'Handwriting': 'Handschrift',
   'Calendars': 'Kalender',
   'All': 'Alle',
@@ -373,6 +375,31 @@ const deStrings = <String, String>{
   '1 hour before': '1 Stunde vorher',
   '{n} hours before': '{n} Stunden vorher',
   '1 day before': '1 Tag vorher',
+  // Reminder notifications
+  'REMINDERS': 'ERINNERUNGEN',
+  'Choose which app reminds you of the events of each calendar. '
+          "If you choose this app, turn off the other app's notifications, "
+          'or you will be reminded twice.':
+      'Wähle, welche App dich an die Termine jedes Kalenders erinnert. '
+          'Wählst du diese App, schalte die Mitteilungen der anderen App aus, '
+          'sonst wirst du doppelt erinnert.',
+  'On this device reminders from this app come even when it is closed.':
+      'Auf diesem Gerät kommen Erinnerungen dieser App auch, wenn sie geschlossen ist.',
+  'On this device reminders from this app only come while it is open.':
+      'Auf diesem Gerät kommen Erinnerungen dieser App nur, solange sie offen ist.',
+  'This app': 'Diese App',
+  'Calendar app': 'Kalender-App',
+  'Its own app': 'Eigene App',
+  "This device's calendars": 'Kalender dieses Geräts',
+  'Notifications are turned off for this app. Allow them in the system settings.':
+      'Mitteilungen sind für diese App ausgeschaltet. Erlaube sie in den Systemeinstellungen.',
+  'Reminders of events in your calendar accounts': 'Erinnerungen an Termine in deinen Kalenderkonten',
+  'all day': 'ganztägig',
+  'Send a test reminder': 'Test-Erinnerung senden',
+  'Comes in 10 seconds': 'Kommt in 10 Sekunden',
+  'Test reminder in 10 seconds…': 'Test-Erinnerung in 10 Sekunden …',
+  'Test reminder': 'Test-Erinnerung',
+  'Reminders work on this device.': 'Erinnerungen funktionieren auf diesem Gerät.',
   '{n} days before': '{n} Tage vorher',
   '1 week before': '1 Woche vorher',
   '{n} weeks before': '{n} Wochen vorher',

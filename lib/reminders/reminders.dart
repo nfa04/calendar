@@ -1,0 +1,421 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ui' show DartPluginRegistrant, PlatformDispatcher;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:workmanager/workmanager.dart';
+
+import '../calendar/accounts.dart';
+import '../calendar/calendar_service.dart';
+import '../calendar/device_calendar_provider.dart';
+import '../calendar/offline_calendar.dart';
+import '../l10n.dart';
+import '../storage/planner_store.dart';
+import 'delivery.dart';
+import 'plan.dart';
+import 'systemd.dart';
+
+/// Where events come from (the device's calendars, or one account), whose
+/// reminders come either from this app or from the source's own app (the
+/// system Calendar app, Google Calendar, …).
+class ReminderSource {
+  const ReminderSource(this.key, this.label);
+
+  /// [ReminderSource.device], or the account's key.
+  final String key;
+  final String label;
+
+  static const device = 'device';
+
+  /// Accounts remind from this app unless chosen otherwise; the device's
+  /// calendars from the system's Calendar app, which does so already.
+  static bool fromAppByDefault(String key) => key != device;
+}
+
+/// Shows the reminders of events as notifications, the same way on every
+/// platform (see [ReminderRules]); only the delivery differs (see
+/// [ReminderDelivery]).
+///
+/// For each [ReminderSource] the user chooses whether this app reminds, or
+/// the source's own app. The plan is made again when the app starts or comes
+/// back, when an event, calendar or account changes, every hour while the
+/// app is open, and on iOS and Android from a background task.
+class Reminders extends ChangeNotifier with WidgetsBindingObserver {
+  Reminders._() : events = null;
+  static final Reminders instance = Reminders._();
+
+  /// For tests: [delivery] and [events] (with the calendars) in place of
+  /// the device's and the calendar accounts'.
+  @visibleForTesting
+  Reminders.withSources({
+    required ReminderDelivery delivery,
+    required this.events,
+    this.debounce = const Duration(seconds: 2),
+  }) {
+    _delivery = delivery;
+    _setUp = Future.value(delivery);
+  }
+
+  /// Where tests get events from; null for the calendars.
+  @visibleForTesting
+  final Future<(List<CalendarEvent>, List<CalendarInfo>)> Function(
+      DateTime from, DateTime to)? events;
+
+  /// How long [changed] waits for more changes before planning.
+  Duration debounce = const Duration(seconds: 2);
+
+  /// The background task's name, and on iOS its BGTaskScheduler id (also in
+  /// AppDelegate.swift and Info.plist).
+  static const taskName = 'org.nfa04.calendar.reminders';
+
+  static String _fromAppKey(String source) => 'reminders_from_app_$source';
+  static const _askedKey = 'reminder_permission_asked';
+
+  ReminderDelivery? _delivery;
+  Future<ReminderDelivery?>? _setUp;
+  final _ledger = _Ledger();
+  Timer? _debounce, _hourly;
+  Future<void> _running = Future.value();
+
+  /// The day of an event whose reminder was tapped, for the planner to open.
+  final opened = ValueNotifier<DateTime?>(null);
+
+  /// How reminders are delivered here; null until set up, or when this
+  /// device can't show notifications.
+  ReminderDelivery? get delivery => _delivery;
+
+  static bool get _mobile =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
+
+  /// The device's calendars (where there are) and every account set up.
+  List<ReminderSource> get sources => [
+        if (!kIsWeb && events == null && DeviceCalendarProvider().isAvailable)
+          ReminderSource(ReminderSource.device, tr("This device's calendars")),
+        for (final a in CalendarAccounts.instance.set) ReminderSource(a.key, a.title),
+      ];
+
+  /// The source of the events of [calendarId].
+  static String sourceOf(String calendarId) =>
+      CalendarAccounts.instance.owner(calendarId)?.key ?? ReminderSource.device;
+
+  /// Whether this app reminds of [source]'s events (else its own app does).
+  Future<bool> fromApp(String source) async =>
+      (await SharedPreferences.getInstance()).getBool(_fromAppKey(source)) ??
+      ReminderSource.fromAppByDefault(source);
+
+  /// Whether this app reminds of any source's events.
+  Future<bool> enabled() async {
+    for (final s in sources) {
+      if (await fromApp(s.key)) return true;
+    }
+    return events != null; // tests: decided per event
+  }
+
+  /// Sets everything up at app start and makes the first plan.
+  Future<void> start() async {
+    if (await _deliveryHere() == null) return;
+    WidgetsBinding.instance.addObserver(this);
+    CalendarAccounts.instance.addListener(changed);
+    CalendarOutbox.instance.sent.addListener(changed);
+    CalendarService.onEventsChanged = changed;
+    _hourly = Timer.periodic(const Duration(hours: 1), (_) => changed());
+    if (await enabled()) await _registerTask();
+    changed();
+  }
+
+  /// Chooses whether this app reminds of [source]'s events. Choosing this
+  /// app asks for permission (on the web this must come from a tap); returns
+  /// whether notifications may be shown (true when not choosing this app).
+  Future<bool> setFromApp(String source, bool on) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setBool(_fromAppKey(source), on);
+    notifyListeners();
+    var allowed = true;
+    if (on) {
+      allowed = await NotificationPlugin.instance.requestPermission();
+      await p.setBool(_askedKey, true);
+    }
+    if (await enabled()) {
+      await _registerTask();
+    } else if (_mobile) {
+      await Workmanager().cancelByUniqueName(taskName);
+    }
+    await reschedule();
+    return allowed;
+  }
+
+  /// Shows a reminder in ten seconds through the real delivery. Asks for
+  /// permission first (it comes from a tap); returns whether it's allowed.
+  Future<bool> sendTest() async {
+    final d = await _deliveryHere();
+    if (d == null) return false;
+    final allowed = await NotificationPlugin.instance.requestPermission();
+    if (!allowed) return false;
+    final now = DateTime.now();
+    await d.test(DueReminder(
+      id: 0x7ffffff0,
+      at: now.add(const Duration(seconds: 10)),
+      title: tr('Test reminder'),
+      body: tr('Reminders work on this device.'),
+      day: DateTime(now.year, now.month, now.day),
+    ));
+    return true;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) changed();
+  }
+
+  /// Something may have changed: plans again shortly (bursts of changes,
+  /// like a sync, are planned once).
+  void changed() {
+    _debounce?.cancel();
+    _debounce = Timer(debounce, () => reschedule());
+  }
+
+  /// Plans the reminders again from the calendars and hands them to the
+  /// delivery; reminders missed within the grace time are shown now.
+  ///
+  /// In the app, events come through [CalendarService] (saved events when
+  /// offline, waiting changes included). In the background they are read from
+  /// the servers directly, so the outbox is only ever sent by the app; when a
+  /// server can't be reached there, everything is left as it was.
+  Future<void> reschedule({bool background = false}) {
+    // One at a time: two plans at once would both show a missed reminder.
+    final run = _running.then((_) => _reschedule(background));
+    _running = run.catchError((_) {});
+    return run;
+  }
+
+  Future<void> _reschedule(bool background) async {
+    final d = await _deliveryHere();
+    if (d == null) return;
+    try {
+      if (!await enabled()) {
+        await d.cancelAll();
+        return;
+      }
+      final now = DateTime.now();
+      final from = DateTime(now.year, now.month, now.day);
+      final to = from.add(ReminderRules.horizon + const Duration(days: 1));
+      final source = this.events;
+      final (List<CalendarEvent>, List<CalendarInfo>) read;
+      if (source != null) {
+        read = await source(from, to);
+      } else if (background) {
+        read = await _readInBackground(from, to);
+      } else {
+        // The web may only ask from a tap: there the settings ask.
+        if (!kIsWeb) await _askOnce();
+        read = await _readInApp(from, to);
+      }
+      final (all, calendars) = read;
+      final mine = <String, bool>{};
+      final events = <CalendarEvent>[];
+      for (final e in all) {
+        final s = sourceOf(e.calendarId);
+        if (mine[s] ??= await fromApp(s)) events.add(e);
+      }
+      await _ledger.load();
+      final due = planReminders(
+        events,
+        now: now,
+        delivered: await _ledger.delivered(d, now),
+        defaults: {
+          for (final c in calendars)
+            if (c.defaultReminders != null) c.id: c.defaultReminders!,
+        },
+      );
+      for (final r in due.where((r) => !r.at.isAfter(now))) {
+        await d.show(r);
+        _ledger.shown(r);
+      }
+      final coming = [for (final r in due) if (r.at.isAfter(now)) r];
+      await d.replaceAll(coming);
+      if (d.firesWhenClosed) _ledger.handedOver(coming);
+      await _ledger.save(now);
+    } catch (e) {
+      debugPrint('Reminders not planned: $e');
+    }
+  }
+
+  // --- Setup -----------------------------------------------------------------
+
+  /// The delivery for this device (made once).
+  Future<ReminderDelivery?> _deliveryHere() => _setUp ??= () async {
+        final n = NotificationPlugin.instance;
+        final usable = await n.init(_open);
+        // On Linux notify-send needs no plugin (taps can't open the app).
+        final ReminderDelivery? d = await SystemdScheduler.detect() ??
+            (!usable
+                ? null
+                : switch (defaultTargetPlatform) {
+                    _ when kIsWeb => InAppTimer(n, onShown: _shownInApp),
+                    TargetPlatform.iOS ||
+                    TargetPlatform.android ||
+                    TargetPlatform.macOS =>
+                      SystemScheduler(n),
+                    _ => InAppTimer(n, onShown: _shownInApp),
+                  });
+        _delivery = d;
+        notifyListeners();
+        return d;
+      }();
+
+  /// Remembers a reminder the open app showed (in turn with planning, which
+  /// reads and writes the same record).
+  void _shownInApp(DueReminder r) {
+    _running = _running.then((_) async {
+      await _ledger.load();
+      _ledger.shown(r);
+      await _ledger.save(DateTime.now());
+    }).catchError((_) {});
+  }
+
+  void _open(String? payload) {
+    final d = payload == null ? null : DateTime.tryParse(payload);
+    if (d != null) opened.value = d;
+  }
+
+  /// Asks for permission the first time there is something to remind of.
+  Future<void> _askOnce() async {
+    final p = await SharedPreferences.getInstance();
+    if (p.getBool(_askedKey) ?? false) return;
+    await p.setBool(_askedKey, true);
+    await NotificationPlugin.instance.requestPermission();
+  }
+
+  /// The events shown in the app (saved ones when offline), and the
+  /// calendars for their default reminders.
+  Future<(List<CalendarEvent>, List<CalendarInfo>)> _readInApp(
+      DateTime from, DateTime to) async {
+    final events = await CalendarService.instance.listEvents(from, to);
+    List<CalendarInfo> calendars;
+    try {
+      calendars = await CalendarService.instance.listCalendars();
+    } catch (_) {
+      calendars = const []; // Only the defaults are missed.
+    }
+    return (events, calendars);
+  }
+
+  /// The events of the sources this app reminds of, straight from the
+  /// servers and the device, without the calendars the user switched off.
+  /// Throws when an account can't be read.
+  Future<(List<CalendarEvent>, List<CalendarInfo>)> _readInBackground(
+      DateTime from, DateTime to) async {
+    final events = <CalendarEvent>[];
+    final calendars = <CalendarInfo>[];
+    for (final a in CalendarAccounts.instance.set) {
+      if (!await fromApp(a.key)) continue;
+      calendars.addAll(await a.provider.inner.listCalendars());
+      events.addAll(await a.provider.inner.listEvents(from, to));
+    }
+    if (await fromApp(ReminderSource.device)) {
+      final device = DeviceCalendarProvider();
+      if (device.isAvailable && await device.hasAccess()) {
+        events.addAll(await device.listEvents(from, to));
+      }
+    }
+    final visible = <CalendarEvent>[];
+    for (final e in events) {
+      if (await CalendarService.instance.isCalendarVisible(e.calendarId)) visible.add(e);
+    }
+    return (visible, calendars);
+  }
+
+  Future<void> _registerTask() async {
+    if (!_mobile) return;
+    try {
+      await Workmanager().initialize(reminderTask);
+      await Workmanager().registerPeriodicTask(
+        taskName,
+        taskName,
+        frequency: const Duration(hours: 1),
+        initialDelay: const Duration(hours: 1),
+        constraints: Constraints(networkType: NetworkType.connected),
+        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+      );
+    } catch (e) {
+      debugPrint('Background reminder task not registered: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    _hourly?.cancel();
+    _debounce?.cancel();
+    super.dispose();
+  }
+}
+
+/// What became of the reminders, kept across restarts so none is shown
+/// twice: those shown by the app, and those handed to a delivery that shows
+/// them by itself (with their times).
+class _Ledger {
+  static const _key = 'reminder_ledger';
+  Map<int, int> _shown = {}, _handed = {};
+
+  /// Reads the record afresh: the background task may have written it.
+  Future<void> load() async {
+    final p = await SharedPreferences.getInstance();
+    await p.reload();
+    final raw = p.getString(_key);
+    final m = raw == null ? const {} : jsonDecode(raw) as Map<String, dynamic>;
+    Map<int, int> read(Object? o) => {
+          for (final e in ((o as Map?) ?? const {}).entries)
+            int.parse(e.key as String): (e.value as num).toInt(),
+        };
+    _shown = read(m['s']);
+    _handed = read(m['h']);
+  }
+
+  void shown(DueReminder r) => _shown[r.id] = r.at.millisecondsSinceEpoch;
+
+  void handedOver(List<DueReminder> rs) {
+    for (final r in rs) {
+      _handed[r.id] = r.at.millisecondsSinceEpoch;
+    }
+  }
+
+  /// Ids of reminders already shown: by the app, or handed over and, by
+  /// now, shown by [d].
+  Future<Set<int>> delivered(ReminderDelivery d, DateTime now) async => {
+        ..._shown.keys,
+        for (final e in _handed.entries)
+          if (e.value <= now.millisecondsSinceEpoch && await d.wasShown(e.key)) e.key,
+      };
+
+  /// Saves, forgetting what is too old to be shown again anyway.
+  Future<void> save(DateTime now) async {
+    final old = now.subtract(const Duration(days: 2)).millisecondsSinceEpoch;
+    _shown.removeWhere((_, at) => at < old);
+    _handed.removeWhere((_, at) => at < old);
+    Map<String, int> write(Map<int, int> m) => {for (final e in m.entries) '${e.key}': e.value};
+    await (await SharedPreferences.getInstance())
+        .setString(_key, jsonEncode({'s': write(_shown), 'h': write(_handed)}));
+  }
+}
+
+/// Runs in the background on iOS and Android (a separate isolate, the app's
+/// screens not started): loads the accounts and plans the reminders again.
+@pragma('vm:entry-point')
+void reminderTask() {
+  Workmanager().executeTask((task, _) async {
+    DartPluginRegistrant.ensureInitialized();
+    L10n.setLocale(PlatformDispatcher.instance.locale);
+    try {
+      CalendarOutbox.instance.attach(await PlannerStore.open());
+      await CalendarAccounts.instance.load();
+      await Reminders.instance.reschedule(background: true);
+    } catch (e) {
+      debugPrint('Background reminders failed: $e');
+    }
+    return true;
+  });
+}

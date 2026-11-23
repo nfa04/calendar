@@ -24,6 +24,7 @@ import 'notes_book.dart';
 import 'page_themes.dart';
 import 'paper_sounds.dart';
 import 'photos.dart';
+import 'reminders/reminders.dart';
 import 'contact_accounts.dart';
 import 'settings_page.dart';
 
@@ -184,7 +185,18 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     EffectsSettings.instance.addListener(_effectsChanged);
     SyncEngine.instance.applied.addListener(_synced);
     CalendarOutbox.instance.sent.addListener(_outboxSent);
+    Reminders.instance.opened.addListener(_reminderOpened);
     SyncEngine.instance.syncNow();
+    // The app may have been opened from a reminder before this page was up.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _reminderOpened());
+  }
+
+  /// A reminder notification was tapped: open the week of its event.
+  void _reminderOpened() {
+    final d = Reminders.instance.opened.value;
+    if (d == null || !mounted) return;
+    Reminders.instance.opened.value = null;
+    _setWeek(_mondayOf(d));
   }
 
   /// Changes made offline reached the calendar (or were refused): show the
@@ -228,6 +240,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     EffectsSettings.instance.removeListener(_effectsChanged);
     SyncEngine.instance.applied.removeListener(_synced);
     CalendarOutbox.instance.sent.removeListener(_outboxSent);
+    Reminders.instance.opened.removeListener(_reminderOpened);
     _soon?.cancel();
     _turnCtl.dispose();
     _titleFade.dispose();

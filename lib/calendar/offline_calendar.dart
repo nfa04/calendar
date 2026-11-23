@@ -643,6 +643,8 @@ Map<String, Object?> _calendarToJson(CalendarInfo c) => {
       'c': ?c.colorHex,
       'a': ?c.accountName,
       if (c.readOnly) 'ro': true,
+      if (c.defaultReminders != null)
+        'dr': [for (final d in c.defaultReminders!) d.inMinutes],
     };
 
 CalendarInfo _calendarFromJson(Map<String, dynamic> m) => CalendarInfo(
@@ -651,4 +653,7 @@ CalendarInfo _calendarFromJson(Map<String, dynamic> m) => CalendarInfo(
       colorHex: m['c'] as String?,
       accountName: m['a'] as String?,
       readOnly: m['ro'] == true,
+      defaultReminders: m['dr'] == null
+          ? null
+          : [for (final n in m['dr'] as List) Duration(minutes: (n as num).toInt())],
     );

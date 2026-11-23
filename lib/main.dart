@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -9,6 +11,7 @@ import 'font_settings.dart';
 import 'ink_book.dart';
 import 'notes_book.dart';
 import 'page_themes.dart';
+import 'reminders/reminders.dart';
 import 'photos.dart';
 import 'storage/planner_store.dart';
 import 'sync/adapters.dart';
@@ -41,6 +44,8 @@ Future<void> main() async {
   SyncEngine.instance.backend = AutoSyncBackend.of(
       () => [for (final a in CalendarAccounts.instance.slots) a.sync]);
   runApp(CalendarApp(store: store, notes: notes, dayColors: dayColors));
+  // Not awaited: the first schedule needs the calendars, which can be slow.
+  unawaited(Reminders.instance.start());
 }
 
 class CalendarApp extends StatelessWidget {
