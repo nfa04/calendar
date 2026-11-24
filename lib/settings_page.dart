@@ -100,6 +100,7 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         children: [
           const _ThemeSection(),
+          const _MonthViewSection(),
           const _EffectsSection(),
           const _InkSection(),
           const _FontSection(),
@@ -306,6 +307,42 @@ class _ThemeSection extends StatelessWidget {
                       : Icons.radio_button_off,
                   size: 20),
               onTap: () => settings.select(mode),
+            ),
+          const Divider(height: 32),
+        ],
+      ),
+    );
+  }
+}
+
+/// Whether months open as a list of days or as a grid.
+class _MonthViewSection extends StatelessWidget {
+  const _MonthViewSection();
+
+  @override
+  Widget build(BuildContext context) {
+    final fx = EffectsSettings.instance;
+    return ListenableBuilder(
+      listenable: fx,
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(24, 16, 24, 8),
+            child: Text(tr('MONTH VIEW'),
+                style: TextStyle(
+                    fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
+          ),
+          for (final (label, grid) in const [('List', false), ('Calendar grid', true)])
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: Text(tr(label)),
+              leading: Icon(
+                  fx.monthGrid == grid
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_off,
+                  size: 20),
+              onTap: () => fx.setMonthGrid(grid),
             ),
           const Divider(height: 32),
         ],

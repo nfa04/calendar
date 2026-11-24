@@ -161,7 +161,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     if (!allowed) return false;
     final now = DateTime.now();
     await d.test(DueReminder(
-      id: 0x7ffffff0,
+      id: ReminderDelivery.testId,
       at: now.add(const Duration(seconds: 10)),
       title: tr('Test reminder'),
       body: tr('Reminders work on this device.'),

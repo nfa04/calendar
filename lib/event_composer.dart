@@ -306,64 +306,16 @@ class _EventComposerState extends State<_EventComposer> {
     final timed = _start != null && _end != null;
     final active = editing || _focus.hasFocus || _title.text.isNotEmpty;
     final multi = editing && _multiDay(_event!);
+    final line = _LineScope.of(context);
     return SizedBox(
-      height: _lineHeight,
+      height: line,
       child: Row(
         children: [
-          TextFieldTapRegion(
-            child: InkWell(
-              onTap: _pickTimes,
-              onLongPress: timed && !multi ? () => setState(() => _start = _end = null) : null,
-              child: SizedBox(
-                width: editing ? 52 + 36 : 92,
-                child: Text(
-                  multi
-                      ? tr('Several days')
-                      : timed
-                          ? '${_hm(_start!)}–${_hm(_end!)}'
-                          : (active ? tr('All day') : tr('+ time')),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: timed || multi ? _inkColor : _mutedColor,
-                      decoration: TextDecoration.underline,
-                      decorationColor: _ruleColor),
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: TextField(
-              controller: _title,
-              focusNode: _focus,
-              autofocus: editing,
-              enabled: !_saving,
-              onTapOutside: editing ? (e) => _outsideDown = e.position : null,
-              onTapUpOutside: editing
-                  ? (e) {
-                      final down = _outsideDown;
-                      _outsideDown = null;
-                      if (down != null && (e.position - down).distance < kTouchSlop) {
-                        _focus.unfocus();
-                      }
-                    }
-                  : null,
-              onSubmitted: (_) => _submit(),
-              textInputAction: TextInputAction.done,
-              cursorColor: _accentColor,
-              style: TextStyle(fontSize: 14, color: _inkColor),
-              decoration: InputDecoration(
-                isCollapsed: true,
-                border: InputBorder.none,
-                hintText: tr(editing ? 'Title' : 'New event…'),
-                hintStyle: TextStyle(fontSize: 14, color: _mutedColor),
-              ),
-            ),
-          ),
-          // On desktop/web a click outside the field unfocuses it, which would
-          // hide these buttons before the click lands. TextFieldTapRegion
-          // makes clicks on them count as "inside" the field.
+          // The calendar's chip: where it sits on the event's line, and the
+          // calendar picker when there is a choice. On desktop/web a click
+          // outside the field unfocuses it, which would hide the buttons
+          // before the click lands; TextFieldTapRegion counts clicks on them
+          // as "inside" the field.
           if (!editing && _calendars.length > 1)
             TextFieldTapRegion(
               child: PopupMenuButton<String>(
@@ -392,13 +344,78 @@ class _EventComposerState extends State<_EventComposer> {
                       ]),
                     ),
                 ],
-                child: SizedBox(
-                  width: 30,
-                  height: _lineHeight,
-                  child: Icon(Icons.event_note_outlined,
-                      size: 18,
-                      color: _chosen == null ? _mutedColor : _inkColor),
+                child: _ChipSlot(_chosen?.color, outline: true),
+              ),
+            )
+          else
+            _ChipSlot(editing ? CalendarService.instance.calendarColor(_event!.calendarId) : _chosen?.color),
+          TextFieldTapRegion(
+            child: InkWell(
+              onTap: _pickTimes,
+              onLongPress: timed && !multi ? () => setState(() => _start = _end = null) : null,
+              child: SizedBox(
+                width: (editing ? 52 + 36 : 92) - _ChipSlot.width(context),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                  multi
+                      ? tr('Several days')
+                      : timed
+                          ? '${_hm(_start!)}–${_hm(_end!)}'
+                          : (active ? tr('All day') : tr('+ time')),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: timed || multi ? _inkColor : _mutedColor,
+                      decoration: TextDecoration.underline,
+                      decorationColor: _ruleColor),
                 ),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 3,
+            child: TextField(
+              controller: _title,
+              focusNode: _focus,
+              autofocus: editing,
+              enabled: !_saving,
+              onTapOutside: editing ? (e) => _outsideDown = e.position : null,
+              onTapUpOutside: editing
+                  ? (e) {
+                      final down = _outsideDown;
+                      _outsideDown = null;
+                      if (down != null && (e.position - down).distance < kTouchSlop) {
+                        _focus.unfocus();
+                      }
+                    }
+                  : null,
+              onSubmitted: (_) => _submit(),
+              textInputAction: TextInputAction.done,
+              cursorColor: _accentColor,
+              strutStyle: _lineStrut(line),
+              style: TextStyle(fontSize: 14, color: _inkColor),
+              decoration: InputDecoration(
+                isCollapsed: true,
+                border: InputBorder.none,
+                hintText: tr(editing ? 'Title' : 'New event…'),
+                hintStyle: TextStyle(fontSize: 14, color: _mutedColor),
+              ),
+            ),
+          ),
+          // Editing keeps showing who the event is with, as on the line.
+          if (editing && eventPeople(_event!).isNotEmpty)
+            Expanded(
+              flex: 2,
+              child: Text(
+                '  ${eventPeople(_event!).map((p) => p.name ?? p.email).join(', ')}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                strutStyle: _lineStrut(line),
+                style: TextStyle(fontSize: 12, color: _mutedColor),
               ),
             ),
           if (active)
@@ -422,6 +439,11 @@ class _EventComposerState extends State<_EventComposer> {
   }
 }
 
+/// Width of the small buttons next to an event: wider on a phone, where the
+/// line can't grow taller but a thumb needs about 44 to land on it.
+double _buttonWidth(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 600 ? 44 : 30;
+
 class _MiniButton extends StatelessWidget {
   const _MiniButton({required this.icon, required this.tooltip, this.onTap});
 
@@ -437,8 +459,8 @@ class _MiniButton extends StatelessWidget {
         customBorder: const CircleBorder(),
         onTap: onTap,
         child: SizedBox(
-          width: 30,
-          height: _lineHeight,
+          width: _buttonWidth(context),
+          height: _LineScope.of(context),
           child: Icon(icon, size: 18, color: onTap == null ? _mutedColor : _inkColor),
         ),
       ),

@@ -10,6 +10,9 @@ import 'plan.dart';
 /// How reminders reach the screen on this device. The same reminders are
 /// planned everywhere; only the delivery differs.
 abstract class ReminderDelivery {
+  /// The id of the settings' test reminder.
+  static const testId = 0x7ffffff0;
+
   /// Whether reminders come with the app closed (else only while it's open).
   bool get firesWhenClosed;
 
@@ -161,14 +164,25 @@ class SystemScheduler implements ReminderDelivery {
   @override
   Future<bool> wasShown(int id) async => true;
 
+  Future<bool> _canBeExact() async {
+    try {
+      return await _n.plugin
+              .resolvePlatformSpecificImplementation<
+                  AndroidFlutterLocalNotificationsPlugin>()
+              ?.canScheduleExactNotifications() ??
+          true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @override
   Future<void> replaceAll(List<DueReminder> coming) async {
-    await _n.plugin.cancelAllPendingNotifications();
-    final exact = await _n.plugin
-            .resolvePlatformSpecificImplementation<
-                AndroidFlutterLocalNotificationsPlugin>()
-            ?.canScheduleExactNotifications() ??
-        true;
+    // Not cancelAll: a replan must not take back a test reminder waiting.
+    for (final p in await _n.plugin.pendingNotificationRequests()) {
+      if (p.id != ReminderDelivery.testId) await _n.plugin.cancel(id: p.id);
+    }
+    final exact = await _canBeExact();
     for (final r in coming) {
       await _schedule(r, exact);
     }
@@ -194,7 +208,17 @@ class SystemScheduler implements ReminderDelivery {
   Future<void> show(DueReminder r) => _n.show(r);
 
   @override
-  Future<void> test(DueReminder r) => _schedule(r, true);
+  Future<void> test(DueReminder r) async {
+    // Exact alarms may be refused (Android 12); then an inexact one, and
+    // failing that the reminder is shown at its time from the open app.
+    try {
+      await _schedule(r, await _canBeExact());
+    } catch (e) {
+      debugPrint('Test reminder not scheduled: $e');
+      final wait = r.at.difference(DateTime.now());
+      Timer(wait.isNegative ? Duration.zero : wait, () => _n.show(r));
+    }
+  }
 }
 
 /// The open app shows each reminder when it is due: Windows (where waiting

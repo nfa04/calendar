@@ -43,6 +43,7 @@ part 'page_theme_ui.dart';
 part 'notes_pages.dart';
 part 'page_turn.dart';
 part 'year_spread.dart';
+part 'month_grid.dart';
 
 Color get _deskColor => Palette.desk;
 Color get _paperColor => Palette.paper;
@@ -51,6 +52,29 @@ Color get _mutedColor => Palette.muted;
 Color get _ruleColor => Palette.rule;
 Color get _accentColor => Palette.ink;
 const _lineHeight = 28.0;
+
+/// Line height of the day being typed in on a phone: roomier to tap and read.
+const _focusLineHeight = 36.0;
+
+/// The line height of the day below it, which eases between [_lineHeight] and
+/// [_focusLineHeight] as a day comes into focus.
+class _LineScope extends InheritedWidget {
+  const _LineScope({required this.line, required super.child});
+
+  final double line;
+
+  static double of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_LineScope>()?.line ??
+      _lineHeight;
+
+  @override
+  bool updateShouldNotify(_LineScope old) => line != old.line;
+}
+
+/// Strut that pins every text on a ruled line to the same baseline as the
+/// 16px note text, whatever its own font size, so rows sit on the rules.
+StrutStyle _lineStrut(double line) =>
+    StrutStyle(fontSize: 16, height: line / 16, forceStrutHeight: true);
 
 /// Pastel palette for colouring individual days.
 const _pastelPalette = <(String, Color)>[
@@ -156,6 +180,10 @@ class WeekPlannerScreen extends StatefulWidget {
 class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   _ViewMode _mode = _ViewMode.week;
+  // The month layout picked with the top-bar button; until then the default
+  // from settings applies.
+  bool? _gridPick;
+  bool get _monthGrid => _gridPick ?? EffectsSettings.instance.monthGrid;
   late DateTime _monday = _mondayOf(DateTime.now());
   late DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
 
@@ -553,6 +581,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
         .push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
     // Calendar visibility may have changed.
     _loadEvents();
+    // So may the default month layout.
+    if (mounted) setState(() {});
   }
 
   bool get _phone => MediaQuery.sizeOf(context).width < 600;
@@ -706,6 +736,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     onDayTap: _yearDayTap,
     onDayStyle: _styleDay,
     onEventTap: _editEvent,
+    grid: _monthGrid,
   );
 
   _YearSpread _yearSpread([int? year]) => _YearSpread(
@@ -774,7 +805,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
 
   /// Phone: the whole week is one page, so step a week, sliding it over.
   void _shiftPage(int dir) {
-    final swiper = _swiperKeys[_mode]?.currentState;
+    final swiper = _swiperKeyFor(_mode, _monthGrid)?.currentState;
     if (swiper != null) return swiper.turn(dir);
     _swiped(dir);
   }
@@ -785,6 +816,11 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     _ViewMode.month: GlobalKey<_PageSwiperState>(),
     _ViewMode.year: GlobalKey<_PageSwiperState>(),
   };
+  // The month grid and the month list fade into each other too.
+  final _gridSwiperKey = GlobalKey<_PageSwiperState>();
+
+  GlobalKey<_PageSwiperState>? _swiperKeyFor(_ViewMode m, bool grid) =>
+      m == _ViewMode.month && grid ? _gridSwiperKey : _swiperKeys[m];
 
   /// Phone: the week, month or year [dir] away has been swiped (or slid) in.
   void _swiped(int dir) {
@@ -1055,6 +1091,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                       : null,
                   showPen:
                       _mode == _ViewMode.week || _mode == _ViewMode.notebook,
+                  monthGrid: _mode == _ViewMode.month ? _monthGrid : null,
+                  onToggleGrid: () => setState(() => _gridPick = !_monthGrid),
                 ),
                 AnimatedSize(
                   duration: const Duration(milliseconds: 250),
@@ -1097,7 +1135,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                               ),
                             ),
                             child: KeyedSubtree(
-                              key: ValueKey(_mode),
+                              key: ValueKey((_mode, _monthGrid)),
                               child: _mode == _ViewMode.notebook
                                   ? NotesPagesView(
                                       key: _notesKey,
@@ -1123,7 +1161,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                   : _mode == _ViewMode.month
                                   ? _slides
                                         ? _PageSwiper(
-                                            key: _swiperKeys[_ViewMode.month],
+                                            key: _swiperKeyFor(_ViewMode.month, _monthGrid),
                                             idAt: (n) => DateTime(
                                               _month.year,
                                               _month.month + n,
@@ -1405,7 +1443,14 @@ class _Header extends StatelessWidget {
     this.onConnect,
     this.showPen = false,
     this.compact = false,
+    this.monthGrid,
+    this.onToggleGrid,
   });
+
+  /// In the month view: whether it shows as a grid (null elsewhere, which
+  /// hides the layout button).
+  final bool? monthGrid;
+  final VoidCallback? onToggleGrid;
 
   /// Phones: Today, sync, filter and connect live in the drawer instead.
   final bool compact;
@@ -1508,6 +1553,15 @@ class _Header extends StatelessWidget {
             },
           ),
         ],
+        if (monthGrid != null)
+          IconButton(
+            tooltip: monthGrid! ? tr('List view') : tr('Grid view'),
+            onPressed: onToggleGrid,
+            icon: Icon(
+              monthGrid! ? Icons.view_agenda_outlined : Icons.grid_view,
+              color: _mutedColor,
+            ),
+          ),
         if (showPen)
           ListenableBuilder(
             listenable: InkSettings.instance,
@@ -2007,6 +2061,7 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
       });
   String? _layoutKey;
   List<double> _shown = const [], _from = const [];
+  List<double> _shownLine = const [], _fromLine = const [];
   double _fromOffset = 0, _fromBelow = 0, _shownBelow = 0;
   bool _glidePending = false;
 
@@ -2143,6 +2198,7 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
     final key = '$n/$typing/$focusMode/$f';
     if (_layoutKey != null && key != _layoutKey && _shown.length == n) {
       _from = _shown;
+      _fromLine = _shownLine;
       _fromOffset = _scroll.hasClients ? _scroll.offset : 0;
       _fromBelow = _shownBelow;
       _glidePending = true;
@@ -2175,6 +2231,18 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
     }
     _shown = shown;
     _shownBelow = below;
+    // Lines grow on the day being typed in, along the same glide.
+    final lines = [
+      for (var i = 0; i < n; i++)
+        focusMode && i == f ? _focusLineHeight : _lineHeight,
+    ];
+    final shownLine = gliding && _fromLine.length == n
+        ? [
+            for (var i = 0; i < n; i++)
+              _fromLine[i] + (lines[i] - _fromLine[i]) * t,
+          ]
+        : lines;
+    _shownLine = shownLine;
 
     final selectedPhoto = PhotoBook.instance[PhotoBook.instance.selected ?? ''];
     final column = Column(
@@ -2201,7 +2269,9 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
                 clipBehavior: selectedPhoto?.section == sections[i].storageKey
                     ? Clip.none
                     : Clip.hardEdge,
-                child: _SectionView(
+                child: _LineScope(
+                  line: shownLine[i],
+                  child: _SectionView(
                   section: sections[i],
                   notes: widget.notes,
                   fullEvents: widget.weighted,
@@ -2224,6 +2294,7 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
                     if (_editing == _eventKey(e))
                       setState(() => _editing = null);
                   },
+                ),
                 ),
               ),
             ),
@@ -2270,6 +2341,7 @@ class _NoteFieldState extends State<_NoteField> {
   Widget build(BuildContext context) {
     // A note that arrived from sync replaces the text, but never under the
     // cursor of someone typing.
+    final line = _LineScope.of(context);
     final stored = widget.notes[widget.storageKey] ?? '';
     if (!_focus.hasFocus && _controller.text != stored) {
       _controller.text = stored;
@@ -2288,11 +2360,11 @@ class _NoteFieldState extends State<_NoteField> {
         style: TextStyle(
           fontSize: 16,
           color: _inkColor,
-          height: _lineHeight / 16,
+          height: line / 16,
         ),
-        strutStyle: const StrutStyle(
+        strutStyle: StrutStyle(
           fontSize: 16,
-          height: _lineHeight / 16,
+          height: line / 16,
           forceStrutHeight: true,
         ),
         decoration: const InputDecoration(
@@ -2344,6 +2416,7 @@ class _SectionView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final line = _LineScope.of(context);
     final color = section.isWeekend ? _mutedColor : _inkColor;
     final tint = section.color == null
         ? null
@@ -2445,8 +2518,11 @@ class _SectionView extends StatelessWidget {
                                 child: InkWell(
                                   onTap: section.onAddPhoto,
                                   child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4,
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal:
+                                          MediaQuery.sizeOf(context).width < 600
+                                          ? 14
+                                          : 4,
                                     ),
                                     child: Icon(
                                       Icons.add_photo_alternate_outlined,
@@ -2481,7 +2557,7 @@ class _SectionView extends StatelessWidget {
                               ? 1
                               : 0;
                           final maxLines =
-                              ((box.maxHeight * share / _lineHeight).floor() -
+                              ((box.maxHeight * share / line).floor() -
                                       (composer ? 1 : 0) -
                                       noteLine)
                                   .clamp(0, 1000);
@@ -2506,7 +2582,7 @@ class _SectionView extends StatelessWidget {
                           }
                           final more = events.length - shown.length;
                           return CustomPaint(
-                            painter: const _RulesPainter(),
+                            painter: _RulesPainter(line),
                             child: Stack(
                               children: [
                                 Positioned.fill(
@@ -2636,6 +2712,47 @@ class _CalendarChip extends StatelessWidget {
   }
 }
 
+/// The calendar chip's place at the start of an event line, the same width
+/// whether or not there is a colour to show, so the times line up. On a phone
+/// the slot reaches a little left of the chip so a thumb can land on it when
+/// it is the calendar picker. [outline]: no colour yet, but still tappable.
+class _ChipSlot extends StatelessWidget {
+  const _ChipSlot(this.color, {this.outline = false});
+  final Color? color;
+  final bool outline;
+
+  static double width(BuildContext context) =>
+      11.0 + (MediaQuery.sizeOf(context).width < 600 ? 9 : 0);
+
+  @override
+  Widget build(BuildContext context) {
+    final extra = width(context) - 11;
+    return SizedBox(
+      width: width(context),
+      height: _LineScope.of(context),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: EdgeInsets.only(left: extra),
+          child: color == null && outline
+              ? Padding(
+                  padding: const EdgeInsets.only(right: 5),
+                  child: Container(
+                    width: 6,
+                    height: 11,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: _mutedColor, width: 1),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                )
+              : _CalendarChip(color),
+        ),
+      ),
+    );
+  }
+}
+
 /// One read-only calendar event, occupying exactly one ruled line.
 class _EventLine extends StatefulWidget {
   const _EventLine({
@@ -2676,6 +2793,7 @@ class _EventLineState extends State<_EventLine> {
   Widget build(BuildContext context) {
     final e = widget.event;
     final onTap = widget.onTap;
+    final line = _LineScope.of(context);
     final moreCount = widget.moreCount;
     _peopleTap.onTap = widget.onPeopleTap;
     final time = e == null
@@ -2687,28 +2805,35 @@ class _EventLineState extends State<_EventLine> {
     return InkWell(
       onTap: onTap,
       child: SizedBox(
-        height: _lineHeight,
+        height: line,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             if (e != null) ...[
+              // The calendar's colour leads the line; its slot is the same
+              // width (chip plus gap) with or without a colour, so the times
+              // stay in one column.
+              _ChipSlot(CalendarService.instance.calendarColor(e.calendarId)),
               SizedBox(
                 width: 52,
-                child: Text(
-                  time,
-                  style: TextStyle(fontSize: 12, color: _mutedColor),
+                // Shrinks rather than wraps: "All day" is wide in some fonts.
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    time,
+                    maxLines: 1,
+                    softWrap: false,
+                    strutStyle: _lineStrut(line),
+                    style: TextStyle(fontSize: 12, color: _mutedColor),
+                  ),
                 ),
               ),
+              const SizedBox(width: 4),
               Expanded(
                 child: Text.rich(
                   TextSpan(
                     children: [
-                      WidgetSpan(
-                        alignment: PlaceholderAlignment.middle,
-                        child: _CalendarChip(
-                          CalendarService.instance.calendarColor(e.calendarId),
-                        ),
-                      ),
                       TextSpan(
                         text: e.title.isEmpty ? tr('(No title)') : e.title,
                       ),
@@ -2725,6 +2850,7 @@ class _EventLineState extends State<_EventLine> {
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  strutStyle: _lineStrut(line),
                   style: TextStyle(fontSize: 14, color: _inkColor),
                 ),
               ),
@@ -2733,6 +2859,7 @@ class _EventLineState extends State<_EventLine> {
                 moreCount < 0
                     ? tr('Show less')
                     : tr('+{n} more', {'n': moreCount}),
+                strutStyle: _lineStrut(line),
                 style: TextStyle(fontSize: 12, color: _mutedColor),
               ),
           ],
@@ -2744,14 +2871,16 @@ class _EventLineState extends State<_EventLine> {
 
 /// Horizontal ruled lines, aligned to the text line height.
 class _RulesPainter extends CustomPainter {
-  const _RulesPainter();
+  const _RulesPainter(this.line);
+
+  final double line;
 
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
       ..color = _ruleColor
       ..strokeWidth = 1;
-    for (var y = _lineHeight - 3; y < size.height; y += _lineHeight) {
+    for (var y = line - 3; y < size.height; y += line) {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
     }
   }
@@ -2772,8 +2901,11 @@ class _MonthSpread extends StatelessWidget {
     required this.onDayTap,
     required this.onDayStyle,
     required this.onEventTap,
+    this.grid = false,
   });
 
+  /// A calendar grid instead of a list of days.
+  final bool grid;
   final ValueChanged<CalendarEvent> onEventTap;
   final DateTime month;
   final Map<String, List<CalendarEvent>> events;
@@ -2802,6 +2934,18 @@ class _MonthSpread extends StatelessWidget {
 
   /// Left and right pages of the two-page layout.
   (Widget, Widget) pages() {
+    if (grid) {
+      return (
+        Padding(padding: const EdgeInsets.all(12), child: _grid()),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: _MonthNotes(
+            storageKey: 'month-${_key(month)}',
+            notes: notes,
+          ),
+        ),
+      );
+    }
     final days = _days;
     final leftCount = days < _perPage ? days : _perPage;
     final rightDays = days - leftCount;
@@ -2837,10 +2981,23 @@ class _MonthSpread extends StatelessWidget {
     );
   }
 
+  Widget _grid() => _MonthGrid(
+    month: month,
+    events: events,
+    dayColors: dayColors,
+    onDayTap: onDayTap,
+    onDayStyle: onDayStyle,
+  );
+
   @override
   Widget build(BuildContext context) {
     // Phone: one page, scrolling, instead of a cramped two-page spread.
     if (MediaQuery.sizeOf(context).width < 600) {
+      if (grid) {
+        return _BookFrame(
+          child: Padding(padding: const EdgeInsets.all(8), child: _grid()),
+        );
+      }
       return _BookFrame(
         child: ListView(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -3019,7 +3176,7 @@ class _MonthNotes extends StatelessWidget {
         ),
         Expanded(
           child: CustomPaint(
-            painter: const _RulesPainter(),
+            painter: const _RulesPainter(_lineHeight),
             child: TextField(
               key: ValueKey(storageKey),
               controller: TextEditingController(text: notes[storageKey]),

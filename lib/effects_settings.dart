@@ -32,6 +32,7 @@ class EffectsSettings extends ChangeNotifier {
   bool _pageTurn = true, _texture = true, _slide = false;
   bool _sounds = false, _haptics = true, _writing = false;
   bool _todayOutline = false, _edges = true, _titleFade = true;
+  bool _monthGrid = false;
   PaperTone _tone = PaperTone.white;
   ThemeStyle _themeStyle = ThemeStyle.strip;
 
@@ -68,6 +69,9 @@ class EffectsSettings extends ChangeNotifier {
 
   PaperTone get tone => _tone;
 
+  /// Whether a month opens as a calendar grid instead of a list of days.
+  bool get monthGrid => _monthGrid;
+
   /// Whether a week's or month's picture is a strip on top or a faint
   /// watermark behind the page.
   ThemeStyle get themeStyle => _themeStyle;
@@ -83,6 +87,7 @@ class EffectsSettings extends ChangeNotifier {
     _haptics = p.getBool('effect_haptics') ?? true;
     _writing = p.getBool('effect_writing_sound') ?? false;
     _todayOutline = p.getBool('effect_today_outline') ?? false;
+    _monthGrid = p.getBool('month_grid') ?? false;
     _tone = PaperTone.values.firstWhere((t) => t.name == p.getString('paper_tone'),
         orElse: () => PaperTone.white);
     _themeStyle = ThemeStyle.values.firstWhere(
@@ -104,6 +109,7 @@ class EffectsSettings extends ChangeNotifier {
   Future<void> setSounds(bool v) => _set('effect_sounds', v, () => _sounds = v);
   Future<void> setWritingSound(bool v) => _set('effect_writing_sound', v, () => _writing = v);
   Future<void> setTodayOutline(bool v) => _set('effect_today_outline', v, () => _todayOutline = v);
+  Future<void> setMonthGrid(bool v) => _set('month_grid', v, () => _monthGrid = v);
   Future<void> setHaptics(bool v) => _set('effect_haptics', v, () => _haptics = v);
 
   Future<void> setTone(PaperTone t) async {
