@@ -2291,8 +2291,9 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
                   onEdit: (e) => setState(() => _editing = _eventKey(e)),
                   // Only if no other line has been opened since.
                   onEndEdit: (e) {
-                    if (_editing == _eventKey(e))
+                    if (_editing == _eventKey(e)) {
                       setState(() => _editing = null);
+                    }
                   },
                 ),
                 ),
