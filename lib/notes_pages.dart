@@ -20,9 +20,21 @@ class NotesPagesViewState extends State<NotesPagesView> {
 
   /// Turns to the next or previous page (or spread).
   void shift(int dir) {
+    final swiper = _swiper.currentState;
+    if (swiper != null) return swiper.turn(dir);
+    _turned(dir);
+  }
+
+  final _swiper = GlobalKey<_PageSwiperState>();
+
+  int get _step => _phone ? 1 : 2;
+
+  /// The page (or spread) [dir] steps away has slid in.
+  void _turned(int dir) {
     final n = NotesBook.instance.pages.length;
     PaperSounds.instance.pageTurn();
-    setState(() => _index = _clamp(_index + dir * (_phone ? 1 : 2), n));
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _index = _clamp(_index + dir * _step, n));
   }
 
   int _clamp(int i, int n) {
@@ -68,6 +80,7 @@ class NotesPagesViewState extends State<NotesPagesView> {
         final pages = NotesBook.instance.pages;
         final first = _clamp(_index, pages.length);
         Widget at(int i) {
+          if (i < 0) return const SizedBox.expand();
           if (i < pages.length) {
             final page = pages[i];
             return _NotePageView(
@@ -83,16 +96,23 @@ class NotesPagesViewState extends State<NotesPagesView> {
               : const SizedBox.expand();
         }
 
-        return GestureDetector(
-          // Swipe the book sideways to turn the page.
-          onHorizontalDragEnd: (d) {
-            final v = d.primaryVelocity ?? 0;
-            if (v < -300) shift(1);
-            if (v > 300) shift(-1);
-          },
-          child: _phone
-              ? _BookFrame(child: at(first))
-              : _Book(left: at(first), right: at(first + 1)),
+        final step = _step;
+        final last = _clamp(pages.length + 2, pages.length);
+        Widget spread(int i) => _phone
+            ? _BookFrame(child: at(i))
+            : _Book(left: at(i), right: at(i + 1));
+        return PageThemeScope(
+          art: ThemeBook.instance.resolve([notesScope]),
+          // Slides like the other views, stopping at the first page and
+          // at the "add a page" page.
+          child: _PageSwiper(
+            key: _swiper,
+            idAt: (n) => first + n * step,
+            page: (n) => spread(first + n * step),
+            onTurn: _turned,
+            lowest: -(first ~/ step),
+            highest: (last - first) ~/ step,
+          ),
         );
       },
     );

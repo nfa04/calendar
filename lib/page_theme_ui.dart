@@ -5,6 +5,12 @@ part of 'week_spread.dart';
 extension _PageThemeUi on _WeekPlannerScreenState {
   Future<void> _openThemeSheet() {
     final week = _mode == _ViewMode.week;
+    // Year and notes pages have a single picture of their own.
+    final single = switch (_mode) {
+      _ViewMode.year => (yearScope(_month.year), '${_month.year}'),
+      _ViewMode.notebook => (notesScope, tr('Notes')),
+      _ => null,
+    };
     final monthScopeKey = week
         ? monthScopeOfWeek(_monday)
         : monthScope(_month.year, _month.month);
@@ -33,6 +39,9 @@ extension _PageThemeUi on _WeekPlannerScreenState {
                   ),
                   const SizedBox(height: 8),
                 ],
+                if (single != null)
+                  _ThemeRow(title: single.$2, scope: single.$1)
+                else
                 _ThemeRow(
                   title: week ? tr('The month ({month})', {'month': monthLabel}) : monthLabel,
                   scope: monthScopeKey,

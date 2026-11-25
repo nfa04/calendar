@@ -23,6 +23,12 @@ String weekScope(DateTime monday) => 'week-${_day(monday)}';
 String monthScope(int year, int month) =>
     'month-$year-${month.toString().padLeft(2, '0')}';
 
+/// The key a year's picture is stored under (`year-2026`).
+String yearScope(int year) => 'year-$year';
+
+/// The key the notes pages' picture is stored under.
+const notesScope = 'notes';
+
 /// The month a week counts as part of: the one its Thursday falls in.
 String monthScopeOfWeek(DateTime monday) {
   final thu = DateTime(monday.year, monday.month, monday.day + 3);

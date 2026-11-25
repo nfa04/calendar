@@ -595,19 +595,31 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   bool get _slides => _phone || EffectsSettings.instance.pageSlide;
 
   /// The two-page spread, or the single page on a phone, framed as shown.
-  Widget _framed(Widget single, (Widget, Widget) Function() pages) {
-    if (_phone) return single;
-    final (left, right) = pages();
-    return _Book(left: left, right: right);
+  Widget _framed(
+    Widget single,
+    (Widget, Widget) Function() pages, {
+    PageArt? art,
+  }) {
+    Widget book;
+    if (_phone) {
+      book = single;
+    } else {
+      final (left, right) = pages();
+      book = _Book(left: left, right: right);
+    }
+    return PageThemeScope(art: art, child: book);
   }
 
   /// The week starting [monday], one page on a phone, a spread elsewhere.
   Widget _weekPage(DateTime monday) {
     if (_phone) return _phoneWeek(monday);
     final s = [for (var i = 0; i < 8; i++) _section(i, monday)];
-    return _Book(
-      left: _Page(sections: s.sublist(0, 4), notes: _notes),
-      right: _Page(sections: s.sublist(4, 8), notes: _notes),
+    return PageThemeScope(
+      art: _weekArt(monday),
+      child: _Book(
+        left: _Page(sections: s.sublist(0, 4), notes: _notes),
+        right: _Page(sections: s.sublist(4, 8), notes: _notes),
+      ),
     );
   }
 
@@ -793,6 +805,17 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
 
   final _notesKey = GlobalKey<NotesPagesViewState>();
 
+  /// Swiping a two-page spread sideways turns it, as the arrows do (the
+  /// curl shows when it is on).
+  Widget _swipeToTurn(Widget child) => GestureDetector(
+    onHorizontalDragEnd: (d) {
+      final v = d.primaryVelocity ?? 0;
+      if (v < -300) _shift(1);
+      if (v > 300) _shift(-1);
+    },
+    child: child,
+  );
+
   void _shift(int dir) => _mode == _ViewMode.notebook
       ? _notesKey.currentState?.shift(dir)
       : _slides && _mode != _ViewMode.notebook
@@ -889,12 +912,18 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   }
 
   /// The picture the open week or month wears, if any.
-  PageArt? get _themeArt => switch (_mode) {
-    _ViewMode.week => _weekArt(_monday),
+  PageArt? get _themeArt => _artAt(0);
+
+  /// The picture of the page [n] steps from the open one in the current view.
+  PageArt? _artAt(int n) => switch (_mode) {
+    _ViewMode.week => _weekArt(
+      DateTime(_monday.year, _monday.month, _monday.day + 7 * n),
+    ),
     _ViewMode.month => ThemeBook.instance.resolve([
-      monthScope(_month.year, _month.month),
+      monthScope(_month.year, _month.month + n),
     ]),
-    _ => null,
+    _ViewMode.year => ThemeBook.instance.resolve([yearScope(_month.year + n)]),
+    _ViewMode.notebook => ThemeBook.instance.resolve([notesScope]),
   };
 
   PageArt? _weekArt(DateTime monday) =>
@@ -1033,12 +1062,10 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
         mode: _mode,
         onSelectMode: _selectMode,
         onSettings: _openSettings,
-        onTheme: _mode == _ViewMode.week || _mode == _ViewMode.month
-            ? () {
-                Navigator.of(context).pop(); // close the drawer
-                _openThemeSheet();
-              }
-            : null,
+        onTheme: () {
+          Navigator.of(context).pop(); // close the drawer
+          _openThemeSheet();
+        },
         onExport: () {
           Navigator.of(context).pop(); // close the drawer
           _exportPdf();
@@ -1153,13 +1180,16 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                               _yearSpread(_month.year + n),
                                               _yearSpread(_month.year + n)
                                                   .pages,
+                                              art: _artAt(n),
                                             ),
                                             onTurn: _swiped,
                                             onProgress: _slideProgress,
                                           )
-                                        : _spreadOrTurn(
-                                            _yearSpread().pages,
-                                            phoneChild: _yearSpread(),
+                                        : _swipeToTurn(
+                                            _spreadOrTurn(
+                                              _yearSpread().pages,
+                                              phoneChild: _yearSpread(),
+                                            ),
                                           )
                                   : _mode == _ViewMode.month
                                   ? _slides
@@ -1176,14 +1206,16 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                                   _month.month + n,
                                                 ),
                                               );
-                                              return _framed(m, m.pages);
+                                              return _framed(m, m.pages, art: _artAt(n));
                                             },
                                             onTurn: _swiped,
                                             onProgress: _slideProgress,
                                           )
-                                        : _spreadOrTurn(
-                                            _monthSpread().pages,
-                                            phoneChild: _monthSpread(),
+                                        : _swipeToTurn(
+                                            _spreadOrTurn(
+                                              _monthSpread().pages,
+                                              phoneChild: _monthSpread(),
+                                            ),
                                           )
                                   : _slides
                                   ? _PageSwiper(
@@ -3456,7 +3488,13 @@ class _PageSwiper extends StatefulWidget {
     required this.page,
     required this.onTurn,
     this.onProgress,
+    this.lowest,
+    this.highest,
   });
+
+  /// The furthest the pages may go either way, in steps from the open page
+  /// (null: no end).
+  final int? lowest, highest;
 
   /// Told where the pages are: [t] (0..1) of the way from the page [at] steps
   /// from the open one to the page after it.
@@ -3521,7 +3559,11 @@ class _PageSwiperState extends State<_PageSwiper>
   }
 
   void _drag(DragUpdateDetails d) {
-    _shift.value += d.primaryDelta ?? 0;
+    final lo = widget.lowest, hi = widget.highest;
+    _shift.value = (_shift.value + (d.primaryDelta ?? 0)).clamp(
+      hi == null ? double.negativeInfinity : -hi * _span,
+      lo == null ? double.infinity : -lo * _span,
+    );
   }
 
   void _end(DragEndDetails d) {
@@ -3548,6 +3590,7 @@ class _PageSwiperState extends State<_PageSwiper>
   void turn(int dir) => _go((_target ?? _pos.round()) + dir, 0);
 
   void _go(int n, double speed) {
+    n = n.clamp(widget.lowest ?? -1 << 30, widget.highest ?? 1 << 30);
     _target = n;
     final target = -n * _span;
     final distance = (target - _shift.value).abs();
