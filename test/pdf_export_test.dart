@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:calendar_masha/calendar/models.dart';
+import 'package:calendar_masha/export/export_style.dart';
 import 'package:calendar_masha/export/pdf_export.dart';
 import 'package:calendar_masha/notes_book.dart';
 import 'package:calendar_masha/photos.dart';
@@ -12,7 +13,7 @@ import 'package:image/image.dart' as im;
 import 'package:pen_ink/pen_ink.dart';
 
 /// A PDF with a bit of everything, for the tests and for looking at.
-NotebookPdf sample({List<NotePage> pages = const []}) {
+NotebookPdf sample({List<NotePage> pages = const [], ExportStyle style = ExportStyle.classic}) {
   final img = im.Image(width: 600, height: 400);
   for (final px in img) {
     px..r = 60 + px.x * 0.3..g = 120 + px.y * 0.3..b = 200 - px.x * 0.2;
@@ -31,14 +32,16 @@ NotebookPdf sample({List<NotePage> pages = const []}) {
       tool: InkTool.highlighter,
       color: 3);
   return NotebookPdf(
-    font: File('assets/fonts/DejaVuSans.ttf').readAsBytesSync(),
-    thinFont: File('assets/fonts/DejaVuSans-ExtraLight.ttf').readAsBytesSync(),
+    font: File(style.look.fontAsset).readAsBytesSync(),
+    thinFont: File(style.look.thinFontAsset).readAsBytesSync(),
     page: const Size(520, 780),
+    style: style,
     source: ExportSource(
+      calendar: (id) => const CalendarInfo(id: 'c', name: 'Work', colorHex: '#3366CC'),
       events: (d) => d.day % 2 == 0
           ? [
               CalendarEvent(
-                  id: '1', calendarId: 'c', title: 'Team sync', start: DateTime(d.year, d.month, d.day, 9), end: DateTime(d.year, d.month, d.day, 10)),
+                  id: '1', calendarId: 'c', title: 'Team sync', location: 'Room 4', attendees: const [Attendee(email: 'a@x.org', name: 'Anna'), Attendee(email: 'b@x.org')], start: DateTime(d.year, d.month, d.day, 9), end: DateTime(d.year, d.month, d.day, 10)),
               CalendarEvent(
                   id: '2', calendarId: 'c', title: 'Dentist', start: DateTime(d.year, d.month, d.day), end: DateTime(d.year, d.month, d.day), isAllDay: true),
             ]
@@ -82,4 +85,21 @@ void main() {
     final out = Platform.environment['PDF_OUT'];
     if (out != null) File(out).writeAsBytesSync(bytes);
   });
+
+  for (final style in ExportStyle.values) {
+    test('builds a PDF in the ${style.name} style', () async {
+      final pdf = sample(style: style, pages: [
+        const NotePage(id: 'a', paper: Paper.dotted, created: 1),
+      ])
+        ..addWeek(DateTime(2026, 11, 23))
+        ..addMonth(2026, 11)
+        ..addYear(2026)
+        ..addNotes();
+      expect(pdf.spreads, 4);
+      final bytes = await pdf.save();
+      expect(String.fromCharCodes(bytes.take(5)), '%PDF-');
+      final dir = Platform.environment['PDF_OUT_DIR'];
+      if (dir != null) File('$dir/${style.name}.pdf').writeAsBytesSync(bytes);
+    });
+  }
 }

@@ -13,6 +13,7 @@ import '../effects_settings.dart' show ThemeStyle;
 import '../notes_book.dart';
 import '../page_themes.dart' show themeStripHeight, themeStripInset;
 import '../photos.dart';
+import 'export_style.dart';
 
 /// Everything a printout needs, looked up by the exporter as it goes.
 class ExportSource {
@@ -25,7 +26,12 @@ class ExportSource {
     this.pages = const [],
     this.weekArt,
     this.monthArt,
+    this.calendar,
   });
+
+  /// The calendar an event belongs to, when there is more than one to tell
+  /// apart (otherwise null, and nothing is printed).
+  final CalendarInfo? Function(String calendarId)? calendar;
 
   /// The picture of the week starting on a Monday, if it has one (or its
   /// month's).
@@ -66,10 +72,8 @@ String dayKey(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
 
-// A printout is always on white paper, whatever the app's theme.
-const _ink = Color(0xFF1C1C1E);
-const _muted = Color(0xFF86868B);
-const _rule = Color(0xFFD8D8DC);
+// A printout does not follow the app's theme: its colours come from the
+// chosen [ExportStyle]. The line height is fixed so handwriting lines up.
 const _lineHeight = 28.0;
 
 /// Builds a PDF of the notebook: real text and vector handwriting, not a
@@ -82,6 +86,7 @@ class NotebookPdf {
     required Uint8List thinFont,
     required this.page,
     required this.source,
+    this.style = ExportStyle.classic,
   }) {
     _font = PdfTtfFont(_doc, ByteData.view(font.buffer, font.offsetInBytes, font.length));
     _thin = PdfTtfFont(
@@ -91,6 +96,12 @@ class NotebookPdf {
   /// The size of one page of the book, in logical pixels.
   final Size page;
   final ExportSource source;
+  final ExportStyle style;
+
+  ExportLook get _look => style.look;
+  Color get _ink => _look.ink;
+  Color get _muted => _look.muted;
+  Color get _rule => _look.rule;
 
   final _doc = PdfDocument();
   late final PdfFont _font, _thin;
@@ -115,10 +126,20 @@ class NotebookPdf {
     final k = math.min((fmt.width - 2 * margin) / _w,
         (fmt.height - 2 * margin - foot) / page.height);
     final cv = _Cv(this, g, k, (fmt.width - _w * k) / 2, margin, fmt.height);
+    final paper = _look.paper;
+    if (paper != null) {
+      g.setFillColor(_pdf(paper));
+      g.drawRect(0, 0, fmt.width, fmt.height);
+      g.fillPath();
+    }
     // The book: border and spine.
-    cv.rect(Rect.fromLTWH(0, 0, _w, page.height),
-        stroke: _rule, radius: 6, strokeWidth: 1);
-    cv.line(Offset(page.width + 0.5, 0), Offset(page.width + 0.5, page.height), _rule, 1);
+    if (_look.border) {
+      cv.rect(Rect.fromLTWH(0, 0, _w, page.height),
+          stroke: _rule, radius: 6, strokeWidth: 1);
+    }
+    if (_look.spine) {
+      cv.line(Offset(page.width + 0.5, 0), Offset(page.width + 0.5, page.height), _rule, 1);
+    }
     // A line of small print under it.
     final tw = cv.measure(footer, 9);
     g.setFillColor(_pdf(_muted));
@@ -135,6 +156,12 @@ class NotebookPdf {
         ? '${sunday.day}${L10n.isGerman ? '.' : ''}'
         : monthDay(sunday);
     final cv = _begin('$start – $end, ${sunday.year}');
+    if (_look.bigNumber) {
+      final n = '${_isoWeek(monday)}';
+      const size = 260.0;
+      cv.text(n, _w - 24 - cv.measure(n, size, thin: true), page.height - 30,
+          size: size, color: _look.accent ?? _muted, thin: true, opacity: 0.08);
+    }
     final top = _art(cv, source.weekArt?.call(monday));
     final h = (page.height - top - 18) / 4;
     for (var i = 0; i < 8; i++) {
@@ -180,7 +207,7 @@ class NotebookPdf {
   /// Draws a week's or month's picture on the spread just begun and returns
   /// how much height it takes from the pages (the strip), or 0 (watermark).
   double _art(_Cv cv, ExportArt? art) {
-    if (art == null) return 0;
+    if (art == null || !_look.showArt) return 0;
     final img = _image('art${art.jpeg.length}${art.jpeg.hashCode}', art.jpeg);
     if (img == null) return 0;
     if (art.style == ThemeStyle.watermark) {
@@ -191,7 +218,7 @@ class NotebookPdf {
     final r = Rect.fromLTWH(themeStripInset, themeStripInset, _w - 2 * themeStripInset,
         total - themeStripInset - (themeStripInset - 6));
     _cover(cv, img, art.aspect, r, 1);
-    cv.rect(r, fill: const Color(0xFFFFFFFF), fillOpacity: 0.14);
+    cv.rect(r, fill: _look.paper ?? const Color(0xFFFFFFFF), fillOpacity: 0.14);
     cv.rect(r, stroke: _rule, radius: 3, strokeWidth: 1);
     return total;
   }
@@ -243,10 +270,11 @@ class NotebookPdf {
     DateTime? date,
     bool weekend = false,
   }) {
-    final tint = date == null ? null : source.dayColor(date);
+    final tint = date == null || !_look.dayTint ? null : source.dayColor(date);
     final inner = Rect.fromLTRB(box.left + 14, box.top + 3, box.right - 14, box.bottom - 3);
     const headH = 29.0;
     final textColor = weekend ? _muted : _ink;
+    final wash = _look.weekdayWash;
     cv.save();
     cv.clip(box);
     if (tint != null) {
@@ -254,14 +282,31 @@ class NotebookPdf {
       cv.rect(inner, fill: c, fillOpacity: 0.3, radius: 4);
       cv.rect(Rect.fromLTWH(inner.left, inner.top, inner.width, headH),
           fill: c, radius: 4);
+    } else if (wash != null && date != null) {
+      cv.rect(Rect.fromLTWH(inner.left, inner.top, inner.width, headH),
+          fill: wash[date.weekday - 1], radius: 4);
     }
-    var x = inner.left + (tint == null ? 0 : 6);
+    final padded = tint != null || (wash != null && date != null);
+    var x = inner.left + (padded ? 6 : 0);
     if (label != null) {
-      cv.text(label, x, inner.top + 22, size: 22, color: textColor, thin: true);
-      x += cv.measure(label, 22, thin: true) + 8;
+      final ns = _look.dayNumberSize;
+      cv.text(label, x, inner.top + 22 + (ns - 22) * 0.4, size: ns, color: textColor, thin: true);
+      x += cv.measure(label, ns, thin: true) + 8;
     }
     cv.text(title, x, inner.top + 21, size: 12, color: textColor, spacing: 1.2);
-    cv.line(Offset(inner.left, inner.top + headH), Offset(inner.right, inner.top + headH), _rule, 1);
+    final headY = inner.top + headH;
+    final accent = _look.accent;
+    cv.line(Offset(inner.left, headY), Offset(inner.right, headY),
+        accent ?? _rule, accent == null ? 1 : 1.6);
+    if (_look.doubleRule) {
+      cv.line(Offset(inner.left, headY + 2.5), Offset(inner.right, headY + 2.5), _rule, 0.6);
+    }
+    final tape = _look.tape;
+    if (tape != null && date != null) {
+      _tape(cv, Offset(inner.right - 46, inner.top + 6), tape[date.weekday - 1]);
+    }
+    final sprig = _look.sprig;
+    if (sprig != null) _sprig(cv, Offset(inner.right - 70, headY - 7), sprig);
 
     final body = Rect.fromLTRB(inner.left, inner.top + headH, inner.right, inner.bottom);
     _ruledLines(cv, body);
@@ -269,21 +314,47 @@ class NotebookPdf {
     if (date != null) {
       final events = source.events(date);
       final maxLines = math.max(0, (body.height * 0.6 / _lineHeight).floor());
-      final over = events.length > maxLines;
-      final shown = over ? events.take(math.max(0, maxLines - 1)).toList() : events;
-      for (final e in shown) {
+      // Each event takes a line, and a second one for where, with whom and
+      // in which calendar when it has any of that.
+      final details = [for (final e in events) _details(e)];
+      var used = 0, count = 0;
+      for (var i = 0; i < events.length; i++) {
+        final n = details[i].isEmpty ? 1 : 2;
+        if (used + n > maxLines) break;
+        used += n;
+        count++;
+      }
+      var over = count < events.length;
+      if (over && used >= maxLines && count > 0) {
+        // Make room for the "+N more" line.
+        count--;
+        used -= details[count].isEmpty ? 1 : 2;
+      }
+      for (var i = 0; i < count; i++) {
+        final e = events[i];
         final base = body.top + line * _lineHeight + 19;
         final time = e.isAllDay
             ? 'All day'
             : '${e.start.hour.toString().padLeft(2, '0')}:${e.start.minute.toString().padLeft(2, '0')}';
         cv.text(time, body.left, base, size: 12, color: _muted);
+        final cal = source.calendar?.call(e.calendarId)?.color;
+        if (cal != null) {
+          cv.rect(Rect.fromLTWH(body.left + 45, base - 11, 3, 14), fill: cal);
+        }
         cv.text(cv.fit(e.title.isEmpty ? '(No title)' : e.title, 14, body.width - 52),
             body.left + 52, base,
             size: 14, color: _ink);
         line++;
+        if (details[i].isNotEmpty) {
+          cv.text(cv.fit(details[i], 11, body.width - 52), body.left + 52,
+              body.top + line * _lineHeight + 17,
+              size: 11, color: _muted);
+          line++;
+        }
       }
+      over = count < events.length;
       if (over && maxLines > 0) {
-        cv.text('+${events.length - shown.length} more', body.left,
+        cv.text('+${events.length - count} more', body.left,
             body.top + line * _lineHeight + 19,
             size: 12, color: _muted);
         line++;
@@ -297,10 +368,90 @@ class NotebookPdf {
     _ink_(cv, box, key);
   }
 
+  /// "Work · Room 4 · with Anna, Ben": the calendar, the place and the guests.
+  String _details(CalendarEvent e) {
+    final parts = <String>[];
+    final cal = source.calendar?.call(e.calendarId)?.name;
+    if (cal != null && cal.isNotEmpty) parts.add(cal);
+    final loc = e.location?.trim();
+    if (loc != null && loc.isNotEmpty) parts.add(loc.split('\n').first);
+    final who = [
+      for (final a in e.attendees)
+        if ((a.name ?? '').trim().isNotEmpty) a.name!.trim() else if (a.email.isNotEmpty) a.email,
+    ];
+    if (who.isNotEmpty) {
+      parts.add('with ${who.length > 3 ? '${who.take(3).join(', ')} +${who.length - 3}' : who.join(', ')}');
+    }
+    return parts.join('  ·  ');
+  }
+
   void _ruledLines(_Cv cv, Rect body) {
     for (var y = body.top + _lineHeight; y < body.bottom; y += _lineHeight) {
-      cv.line(Offset(body.left, y), Offset(body.right, y), _rule, 0.7);
+      _hrule(cv, Offset(body.left, y), body.right, 0.7);
     }
+  }
+
+  /// A horizontal rule from [a] to [right]: a line, or dots in the dotted style.
+  void _hrule(_Cv cv, Offset a, double right, double width) {
+    if (_look.rules == RuleKind.lines) {
+      cv.line(a, Offset(right, a.dy), _rule, width);
+      return;
+    }
+    for (var x = a.dx; x <= right; x += 7) {
+      cv.polygon(_circle(Offset(x, a.dy), 0.9), _rule, 1);
+    }
+  }
+
+  /// A strip of translucent washi tape centred on [c], slightly turned.
+  void _tape(_Cv cv, Offset c, Color color) {
+    const w = 44.0, h = 13.0, a = -0.07;
+    final ca = math.cos(a), sa = math.sin(a);
+    Offset at(double x, double y) => c + Offset(x * ca - y * sa, x * sa + y * ca);
+    // Torn short edges: a few zigzag points on each end.
+    final pts = <Offset>[at(-w / 2, -h / 2), at(w / 2, -h / 2)];
+    for (var i = 0; i <= 4; i++) {
+      pts.add(at(w / 2 + (i.isEven ? 0 : 1.6), -h / 2 + h * i / 4));
+    }
+    pts.add(at(-w / 2, h / 2));
+    for (var i = 4; i >= 0; i--) {
+      pts.add(at(-w / 2 - (i.isEven ? 0 : 1.6), -h / 2 + h * i / 4));
+    }
+    cv.polygon(pts, color, 0.6);
+  }
+
+  /// A small sprig: a thin stem running left with leaves in pairs.
+  void _sprig(_Cv cv, Offset tip, Color color) {
+    const len = 56.0;
+    cv.line(tip, tip + const Offset(len, 0), color, 0.8);
+    for (var i = 0; i < 4; i++) {
+      final x = tip.dx + 8 + i * 12.0;
+      _leaf(cv, Offset(x, tip.dy), -0.7, 11, color);
+      _leaf(cv, Offset(x + 5, tip.dy), 0.7, 11, color);
+    }
+    _leaf(cv, tip + const Offset(len, 0), 0, 11, color);
+  }
+
+  /// A leaf from [base], [len] long, pointing at [angle] (0 = right).
+  void _leaf(_Cv cv, Offset base, double angle, double len, Color color) {
+    final ca = math.cos(angle), sa = math.sin(angle);
+    final pts = <Offset>[];
+    for (var i = 0; i <= 8; i++) {
+      final t = i / 8;
+      pts.add(Offset(t * len, -math.sin(t * math.pi) * len * 0.28));
+    }
+    for (var i = 7; i > 0; i--) {
+      final t = i / 8;
+      pts.add(Offset(t * len, math.sin(t * math.pi) * len * 0.28));
+    }
+    cv.polygon([for (final p in pts) base + Offset(p.dx * ca - p.dy * sa, p.dx * sa + p.dy * ca)],
+        color, 0.85);
+  }
+
+  /// ISO week number of [d].
+  static int _isoWeek(DateTime d) {
+    final thursday = DateTime.utc(d.year, d.month, d.day + 4 - d.weekday);
+    final jan1 = DateTime.utc(thursday.year);
+    return (thursday.difference(jan1).inDays ~/ 7) + 1;
   }
 
   /// Wrapped typed text on the ruled lines of [area], from line [firstLine].
@@ -404,12 +555,12 @@ class NotebookPdf {
   // --- Month and year ---------------------------------------------------------------
 
   void _monthRow(_Cv cv, DateTime date, Rect row) {
-    final tint = source.dayColor(date);
+    final tint = _look.dayTint ? source.dayColor(date) : null;
     if (tint != null) cv.rect(row, fill: Color(tint), fillOpacity: 0.6);
     if (date.weekday == DateTime.monday && date.day != 1) {
       cv.line(row.topLeft, row.topRight, _muted, 0.8);
     }
-    cv.line(row.bottomLeft, row.bottomRight, _rule, 0.8);
+    _hrule(cv, row.bottomLeft, row.right, 0.8);
     final weekend = date.weekday >= DateTime.saturday;
     final base = row.center.dy + 4;
     final n = '${date.day}';
@@ -473,7 +624,7 @@ class NotebookPdf {
         if (day < 1 || day > days) continue;
         final date = DateTime(month.year, month.month, day);
         final r = Rect.fromLTWH(inner.left + d * dayW + 0.5, gridTop + w * rowH + 0.5, dayW - 1, rowH - 1);
-        final tint = source.dayColor(date);
+        final tint = _look.dayTint ? source.dayColor(date) : null;
         if (tint != null) cv.rect(r, fill: Color(tint), fillOpacity: 0.7, radius: 3);
         final bold = source.events(date).isNotEmpty;
         final weekend = date.weekday >= DateTime.saturday;
@@ -599,12 +750,21 @@ class _Cv {
   }
 
   void text(String s, double x, double baseline,
-      {required double size, required Color color, bool thin = false, double spacing = 0}) {
+      {required double size,
+      required Color color,
+      bool thin = false,
+      double spacing = 0,
+      double opacity = 1}) {
     if (s.isEmpty) return;
+    if (opacity < 1) {
+      g.saveContext();
+      g.setGraphicState(PdfGraphicState(opacity: opacity));
+    }
     g.setFillColor(_pdf(color));
     g.drawString(_f(thin), size * k, s, px(x), py(baseline),
         // Always set: character spacing otherwise carries over to later text.
         charSpace: spacing * k);
+    if (opacity < 1) g.restoreContext();
   }
 
   void polygon(List<Offset> pts, Color color, double opacity) {

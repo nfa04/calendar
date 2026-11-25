@@ -86,6 +86,9 @@ flutter:
     # Unicode fonts for the PDF export (DejaVu: free licence, see assets/fonts/LICENSE).
     - assets/fonts/DejaVuSans.ttf
     - assets/fonts/DejaVuSans-ExtraLight.ttf
+    # Noto Serif for the journal export style (SIL OFL, see assets/fonts/LICENSE).
+    - assets/fonts/NotoSerif.ttf
+    - assets/fonts/NotoSerif-Italic.ttf
     # Sounds made by tool/make_sounds.py.
     - assets/sounds/page_turn.wav
     - assets/sounds/pen_scratch.wav

@@ -19,15 +19,18 @@ import 'calendar/offline_calendar.dart';
 import 'l10n.dart';
 import 'color_wheel.dart';
 import 'effects_settings.dart';
+import 'export/export_style.dart';
 import 'export/pdf_export.dart';
 import 'ink_book.dart';
 import 'notes_book.dart';
+import 'page_decor.dart';
 import 'page_themes.dart';
 import 'paper_sounds.dart';
 import 'photos.dart';
 import 'reminders/reminders.dart';
 import 'contact_accounts.dart';
 import 'settings_page.dart';
+import 'style_card.dart';
 
 import 'package:pen_ink/pen_ink.dart';
 
@@ -2423,6 +2426,10 @@ class _SectionView extends StatelessWidget {
         ? null
         : Palette.day(Color(section.color!));
     final outline = section.isToday && EffectsSettings.instance.todayOutline;
+    final look = Palette.look;
+    final rawWash = section.date == null ? null : look?.weekdayWash?[section.date!.weekday - 1];
+    final wash = rawWash == null ? null : Palette.day(rawWash);
+    final headTint = tint ?? wash;
     return Stack(
       children: [
         Padding(
@@ -2446,22 +2453,28 @@ class _SectionView extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    InkWell(
+                    _HeaderDeco(
+                      look: look,
+                      weekday: section.date?.weekday ?? 1,
+                      child: InkWell(
                       onTap: section.onStyle,
                       child: Container(
                         decoration: BoxDecoration(
-                          color: tint,
-                          borderRadius: tint == null
+                          color: headTint,
+                          borderRadius: headTint == null
                               ? null
                               : const BorderRadius.vertical(
                                   top: Radius.circular(4),
                                 ),
-                          border: Border(bottom: BorderSide(color: _ruleColor)),
+                          border: Border(
+                              bottom: BorderSide(
+                                  color: look?.accent ?? _ruleColor,
+                                  width: look?.accent == null ? 1 : 1.6)),
                         ),
                         padding: EdgeInsets.only(
                           bottom: 2,
-                          left: tint == null ? 0 : 6,
-                          right: tint == null ? 0 : 6,
+                          left: headTint == null ? 0 : 6,
+                          right: headTint == null ? 0 : 6,
                         ),
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -2538,6 +2551,7 @@ class _SectionView extends StatelessWidget {
                           ],
                         ),
                       ),
+                    ),
                     ),
                     Expanded(
                       child: LayoutBuilder(
@@ -2881,8 +2895,15 @@ class _RulesPainter extends CustomPainter {
     final paint = Paint()
       ..color = _ruleColor
       ..strokeWidth = 1;
+    final dots = Palette.look?.rules == RuleKind.dots;
     for (var y = line - 3; y < size.height; y += line) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+      if (dots) {
+        for (var x = 0.0; x < size.width; x += 7) {
+          canvas.drawCircle(Offset(x + 1, y), 0.9, paint);
+        }
+      } else {
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+      }
     }
   }
 
@@ -3626,5 +3647,24 @@ class _PageSwiperState extends State<_PageSwiper>
         );
       },
     );
+  }
+}
+
+/// A day's heading with the page style's drawn touches over it.
+class _HeaderDeco extends StatelessWidget {
+  const _HeaderDeco({required this.look, required this.weekday, required this.child});
+  final ExportLook? look;
+  final int weekday;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = look;
+    if (l == null || !HeaderDecoPainter.wants(l)) return child;
+    return Stack(children: [
+      child,
+      Positioned.fill(
+          child: IgnorePointer(child: CustomPaint(painter: HeaderDecoPainter(l, weekday, dark: Palette.dark)))),
+    ]);
   }
 }

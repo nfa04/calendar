@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'effects_settings.dart';
+import 'export/export_style.dart';
 
 /// Light, dark, or follow the system.
 class ThemeSettings extends ChangeNotifier {
@@ -32,11 +33,21 @@ class Palette {
   static bool dark = false;
 
   static Color get desk => dark ? const Color(0xFF121214) : Colors.white;
+  /// The look picked under "More styles", or null for the plain notebook.
+  /// Dark mode keeps its own colours but takes the look's shapes (dotted
+  /// rules, header bands, tape, sprig).
+  static ExportLook? get look {
+    final st = EffectsSettings.instance.pageStyle;
+    return st == ExportStyle.classic ? null : st.look;
+  }
+
+  static ExportLook? get _lightLook => dark ? null : look;
+
   static Color get paper =>
-      dark ? const Color(0xFF1B1B1E) : EffectsSettings.instance.tone.color;
-  static Color get ink => dark ? const Color(0xFFECECEE) : const Color(0xFF1C1C1E);
-  static Color get muted => dark ? const Color(0xFF8E8E93) : const Color(0xFF9A9A9F);
-  static Color get rule => dark ? const Color(0xFF38383C) : const Color(0xFFE6E6E8);
+      dark ? const Color(0xFF1B1B1E) : _lightLook?.paper ?? EffectsSettings.instance.tone.color;
+  static Color get ink => dark ? const Color(0xFFECECEE) : _lightLook?.ink ?? const Color(0xFF1C1C1E);
+  static Color get muted => dark ? const Color(0xFF8E8E93) : _lightLook?.muted ?? const Color(0xFF9A9A9F);
+  static Color get rule => dark ? const Color(0xFF38383C) : _lightLook?.rule ?? const Color(0xFFE6E6E8);
   static Color get selected => dark ? const Color(0xFF2A2A2E) : const Color(0xFFF3F3F4);
 
   /// A pastel day colour, toned down on dark paper so text stays readable.

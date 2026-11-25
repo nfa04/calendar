@@ -9,6 +9,8 @@ import 'calendar/caldav_provider.dart';
 import 'contact_accounts.dart';
 import 'calendar/calendar_service.dart';
 import 'effects_settings.dart';
+import 'export/export_style.dart';
+import 'style_card.dart';
 import 'sync/sync_engine.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
@@ -902,6 +904,36 @@ class _EffectsSection extends StatelessWidget {
             padding: EdgeInsets.fromLTRB(24, 6, 24, 0),
             child: Text(tr('Used in light mode; dark mode keeps its dark paper.'),
                 style: TextStyle(fontSize: 12, color: Color(0xFF9A9A9F))),
+          ),
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              tilePadding: const EdgeInsets.symmetric(horizontal: 24),
+              initiallyExpanded: fx.pageStyle != ExportStyle.classic,
+              title: Text(tr('More styles')),
+              subtitle: Text(tr('Other looks for the pages: paper, dotted rules, tape and more'),
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF9A9A9F))),
+              children: [
+                SizedBox(
+                  height: 124,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 19),
+                    children: [
+                      for (final st in ExportStyle.values)
+                        if (st != ExportStyle.inkSaver)
+                          StyleCard(
+                            style: st,
+                            selected: fx.pageStyle == st,
+                            ink: Palette.ink,
+                            muted: Palette.muted,
+                            onTap: () => fx.setPageStyle(st),
+                          ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
           const Divider(height: 32),
         ],

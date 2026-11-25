@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart' show Color;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'export/export_style.dart';
+
 /// The colour of the notebook's paper (in light mode; dark mode keeps its
 /// own dark paper).
 enum PaperTone {
@@ -35,6 +37,8 @@ class EffectsSettings extends ChangeNotifier {
   bool _monthGrid = false;
   PaperTone _tone = PaperTone.white;
   ThemeStyle _themeStyle = ThemeStyle.strip;
+  ExportStyle _exportStyle = ExportStyle.classic;
+  ExportStyle _pageStyle = ExportStyle.classic;
 
   /// Whether paging through weeks, months and years curls the page.
   bool get pageTurn => _pageTurn;
@@ -76,6 +80,13 @@ class EffectsSettings extends ChangeNotifier {
   /// watermark behind the page.
   ThemeStyle get themeStyle => _themeStyle;
 
+  /// The look last chosen for PDF exports.
+  ExportStyle get exportStyle => _exportStyle;
+
+  /// The extra look of the notebook pages on screen (light mode only);
+  /// Classic is the plain notebook.
+  ExportStyle get pageStyle => _pageStyle;
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     _pageTurn = p.getBool('effect_page_turn') ?? true;
@@ -93,6 +104,12 @@ class EffectsSettings extends ChangeNotifier {
     _themeStyle = ThemeStyle.values.firstWhere(
         (t) => t.name == p.getString('theme_style'),
         orElse: () => ThemeStyle.strip);
+    _exportStyle = ExportStyle.values.firstWhere(
+        (t) => t.name == p.getString('export_style'),
+        orElse: () => ExportStyle.classic);
+    _pageStyle = ExportStyle.values.firstWhere(
+        (t) => t.name == p.getString('page_style'),
+        orElse: () => ExportStyle.classic);
   }
 
   Future<void> _set(String key, bool v, void Function() apply) async {
@@ -122,5 +139,17 @@ class EffectsSettings extends ChangeNotifier {
     _themeStyle = t;
     notifyListeners();
     await (await SharedPreferences.getInstance()).setString('theme_style', t.name);
+  }
+
+  Future<void> setExportStyle(ExportStyle t) async {
+    _exportStyle = t;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setString('export_style', t.name);
+  }
+
+  Future<void> setPageStyle(ExportStyle t) async {
+    _pageStyle = t;
+    notifyListeners();
+    await (await SharedPreferences.getInstance()).setString('page_style', t.name);
   }
 }

@@ -7,8 +7,9 @@ enum _ExportKind { week, month, year, notes }
 /// save dialog.
 extension _PdfExport on _WeekPlannerScreenState {
   Future<void> _exportPdf() async {
-    final kind = await _chooseExport();
-    if (kind == null || !mounted) return;
+    final choice = await _chooseExport();
+    if (choice == null || !mounted) return;
+    final (kind, style) = choice;
     final messenger = ScaffoldMessenger.of(context);
     final nav = Navigator.of(context, rootNavigator: true);
     showDialog<void>(
@@ -28,7 +29,7 @@ extension _PdfExport on _WeekPlannerScreenState {
     // Let the dialog paint before the work starts.
     await Future<void>.delayed(const Duration(milliseconds: 50));
     try {
-      final (bytes, name) = await _buildPdf(kind);
+      final (bytes, name) = await _buildPdf(kind, style);
       nav.pop();
       final saved = await FilePicker.saveFile(
         dialogTitle: tr('Save PDF'),
@@ -44,7 +45,7 @@ extension _PdfExport on _WeekPlannerScreenState {
     }
   }
 
-  Future<_ExportKind?> _chooseExport() {
+  Future<(_ExportKind, ExportStyle)?> _chooseExport() {
     final sunday = DateTime(_monday.year, _monday.month, _monday.day + 6);
     final week = sunday.month == _monday.month
         ? '${monthDay(_monday)} – ${sunday.day}${L10n.isGerman ? '.' : ''}'
@@ -54,20 +55,28 @@ extension _PdfExport on _WeekPlannerScreenState {
         ? DateTime(_monday.year, _monday.month, _monday.day + 3)
         : _month;
     final year = _mode == _ViewMode.week ? month.year : _month.year;
-    Widget tile(_ExportKind k, IconData icon, String title, String sub, {bool enabled = true}) =>
-        ListTile(
-          enabled: enabled,
-          leading: Icon(icon, color: enabled ? _inkColor : _mutedColor),
-          title: Text(title),
-          subtitle: Text(sub),
-          onTap: () => Navigator.pop(context, k),
-        );
-    return showModalBottomSheet<_ExportKind>(
+    var style = EffectsSettings.instance.exportStyle;
+    return showModalBottomSheet<(_ExportKind, ExportStyle)>(
       context: context,
       backgroundColor: _paperColor,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
+        Widget tile(_ExportKind k, IconData icon, String title, String sub,
+                {bool enabled = true}) =>
+            ListTile(
+              enabled: enabled,
+              leading: Icon(icon, color: enabled ? _inkColor : _mutedColor),
+              title: Text(title),
+              subtitle: Text(sub),
+              onTap: () {
+                EffectsSettings.instance.setExportStyle(style);
+                Navigator.pop(context, (k, style));
+              },
+            );
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
             child: Align(
@@ -84,13 +93,40 @@ extension _PdfExport on _WeekPlannerScreenState {
           tile(_ExportKind.notes, Icons.edit_note_outlined, tr('Notes pages'),
               pages == 0 ? tr('No notes pages yet') : tr(pages == 1 ? '{n} page' : '{n} pages', {'n': pages}),
               enabled: pages > 0),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 6),
+            child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(tr('Style'),
+                    style: TextStyle(fontSize: 13, color: _mutedColor))),
+          ),
+          SizedBox(
+            height: 124,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              children: [
+                for (final st in ExportStyle.values)
+                  StyleCard(
+                    style: st,
+                    selected: st == style,
+                    ink: _inkColor,
+                    muted: _mutedColor,
+                    onTap: () => setSheet(() => style = st),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
         ]),
-      ),
+          ),
+        );
+      }),
     );
   }
 
   /// The pages and a file name for [kind].
-  Future<(Uint8List, String)> _buildPdf(_ExportKind kind) async {
+  Future<(Uint8List, String)> _buildPdf(_ExportKind kind, ExportStyle style) async {
     final month = _mode == _ViewMode.week
         ? DateTime(_monday.year, _monday.month, _monday.day + 3)
         : _month;
@@ -135,8 +171,8 @@ extension _PdfExport on _WeekPlannerScreenState {
     final pageSize = _phone
         ? Size(area.width - 2, area.height - 2)
         : Size((area.width - 3) / 2, area.height - 2);
-    final regular = await rootBundle.load('assets/fonts/DejaVuSans.ttf');
-    final thin = await rootBundle.load('assets/fonts/DejaVuSans-ExtraLight.ttf');
+    final regular = await rootBundle.load(style.look.fontAsset);
+    final thin = await rootBundle.load(style.look.thinFontAsset);
     Uint8List bytesOf(ByteData d) => d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
 
     ExportArt? art(PageArt? a) {
@@ -144,11 +180,22 @@ extension _PdfExport on _WeekPlannerScreenState {
       return bytes == null ? null : ExportArt(bytes, a!.aspect, a.style);
     }
 
+    var infos = <CalendarInfo>[];
+    if (kind != _ExportKind.notes && _supported) {
+      try {
+        infos = await CalendarService.instance.listCalendars();
+      } catch (e) {
+        debugPrint('PDF: calendars unavailable: $e');
+      }
+    }
+    final byId = {for (final c in infos) c.id: c};
     final pdf = NotebookPdf(
       font: bytesOf(regular),
       thinFont: bytesOf(thin),
       page: pageSize,
+      style: style,
       source: ExportSource(
+        calendar: infos.length > 1 ? (id) => byId[id] : null,
         events: (d) => events[_key(d)] ?? const [],
         note: (k) => _notes[k] ?? '',
         dayColor: (d) => _dayColors[_key(d)],
