@@ -84,7 +84,9 @@ class CalendarApp extends StatelessWidget {
           // A new language or clock rebuilds everything, so no screen keeps
           // old text.
           return KeyedSubtree(
-              key: ValueKey((L10n.lang, L10n.use24h)), child: child!);
+              key: ValueKey((L10n.lang, L10n.use24h)),
+              // A tap beside a selected photo lets go of it.
+              child: PhotoDeselect(child: child!));
         },
         home: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
       ),

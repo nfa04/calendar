@@ -133,6 +133,10 @@ class PhotoBook extends ChangeNotifier {
   int _fingers = 0;
   bool get touched => _fingers > 0;
 
+  /// Pointers that came down on a photo (its controls included), so a tap
+  /// there isn't taken by [PhotoDeselect] as a tap beside it.
+  final _onPhoto = <int>{};
+
   void select(String? id) {
     selected = id;
     laidOut.value++;
@@ -384,6 +388,46 @@ class _SectionPhotosState extends State<SectionPhotos> {
   }
 }
 
+/// Lets go of the selected photo when the user taps anywhere that isn't a
+/// photo. Only a tap: a drag or scroll that starts beside it keeps it.
+class PhotoDeselect extends StatefulWidget {
+  const PhotoDeselect({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<PhotoDeselect> createState() => _PhotoDeselectState();
+}
+
+class _PhotoDeselectState extends State<PhotoDeselect> {
+  final _downAt = <int, Offset>{};
+
+  @override
+  Widget build(BuildContext context) {
+    final book = PhotoBook.instance;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) => _downAt[e.pointer] = e.position,
+      onPointerMove: (e) {
+        final from = _downAt[e.pointer];
+        if (from != null && (e.position - from).distance > kTouchSlop) {
+          _downAt.remove(e.pointer);
+        }
+      },
+      onPointerUp: (e) {
+        final tapped = _downAt.remove(e.pointer) != null;
+        final onPhoto = book._onPhoto.remove(e.pointer);
+        if (tapped && !onPhoto && book.selected != null) book.select(null);
+      },
+      onPointerCancel: (e) {
+        _downAt.remove(e.pointer);
+        book._onPhoto.remove(e.pointer);
+      },
+      child: widget.child,
+    );
+  }
+}
+
 /// The white edge around a printed photo, in logical pixels.
 const photoBorder = 5.0;
 
@@ -475,6 +519,7 @@ class _PhotoTileState extends State<_PhotoTile> {
       child: Listener(
         onPointerDown: (e) {
           if (_down == 0) _downAt = e.position;
+          book._onPhoto.add(e.pointer);
           _finger(1);
         },
         onPointerUp: (_) => _finger(-1),
