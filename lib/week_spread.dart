@@ -426,6 +426,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
           a.location == b.location &&
           a.recurring == b.recurring &&
           a.canChangeRepeat == b.canChangeRepeat &&
+          a.canChangeOccurrence == b.canChangeOccurrence &&
           listEquals(a.attendees, b.attendees) &&
           mapEquals(a.extras.toJson(), b.extras.toJson());
 

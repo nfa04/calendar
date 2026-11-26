@@ -243,6 +243,9 @@ CalendarEvent? _event(List<IcalProp> props, List<List<IcalProp>> alarms,
         url: find('URL')?.value,
       ),
       recurring: find('RRULE') != null || find('RECURRENCE-ID') != null,
+      // Occurrences share one file: moving or deleting one would change all.
+      canChangeOccurrence:
+          find('RRULE') == null && find('RECURRENCE-ID') == null,
     );
   }
 }

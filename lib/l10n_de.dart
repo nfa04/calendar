@@ -188,8 +188,7 @@ const deStrings = <String, String>{
   'A pencil scratching as you write (experimental)':
       'Ein kratzender Bleistift beim Schreiben (experimentell)',
   'Vibration': 'Vibration',
-  'A light tap when a page turns (phones only; iPads have no vibration)':
-      'Ein leichtes Tippen beim Umblättern (nur Handys; iPads vibrieren nicht)',
+  'A light tap when a page turns': 'Ein leichtes Tippen beim Umblättern',
   'Paper colour': 'Papierfarbe',
   'White': 'Weiss',
   'Cream': 'Creme',
@@ -430,6 +429,10 @@ const deStrings = <String, String>{
   'Every year': 'Jedes Jahr',
   'Repeats': 'Wiederholt sich',
   'Custom repeat': 'Eigene Wiederholung',
+  "Changing the time of a repeating event isn't supported here.":
+      'Die Zeit eines wiederkehrenden Termins lässt sich hier nicht ändern.',
+  "Deleting a repeating event isn't supported here; it would remove every occurrence.":
+      'Ein wiederkehrender Termin lässt sich hier nicht löschen; es würden alle Wiederholungen entfernt.',
   "This calendar can't change how an existing event repeats.": 'Bei diesem Kalender lässt sich die Wiederholung eines bestehenden Termins nicht ändern.',
   'Show as': 'Anzeigen als',
   'Busy': 'Beschäftigt',

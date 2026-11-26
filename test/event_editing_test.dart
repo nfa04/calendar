@@ -96,13 +96,16 @@ void main() {
   late _Calendar cal;
 
   Future<void> open(WidgetTester tester,
-      {Size size = const Size(2100, 3360), List<Attendee> people = const []}) async {
+      {Size size = const Size(2100, 3360),
+      List<Attendee> people = const [],
+      bool canChangeOccurrence = true}) async {
     cal = _Calendar([
       CalendarEvent(
           id: 'dentist',
           calendarId: 'c',
           title: 'Dentist',
           attendees: people,
+          canChangeOccurrence: canChangeOccurrence,
           start: monday.add(const Duration(hours: 9)),
           end: monday.add(const Duration(hours: 10))),
     ]);
@@ -237,6 +240,28 @@ void main() {
     expect(x.reminders, [const Duration(minutes: 10), const Duration(days: 1)]);
     expect(x.repeat, isNull, reason: 'not touched');
     expect(x.url, isNull, reason: 'not touched');
+  });
+
+  testWidgets('a repeating event its calendar cannot move or delete says so',
+      (tester) async {
+    await open(tester, canChangeOccurrence: false);
+    await tester.tap(find.textContaining('Dentist'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+    final delete = find.widgetWithText(TextButton, 'Delete');
+    expect(tester.widget<TextButton>(delete).onPressed, isNull);
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, '09:00'))
+        .onPressed, isNull);
+    expect(find.text("Changing the time of a repeating event isn't supported here."),
+        findsOneWidget);
+    // Once it no longer repeats, its time can change again.
+    await tester.tap(find.text('Every week'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Does not repeat').last);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, '09:00'))
+        .onPressed, isNotNull);
   });
 
   testWidgets('an end before the start blocks saving until it is fixed',

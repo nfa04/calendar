@@ -159,6 +159,13 @@ class _EventComposerState extends State<_EventComposer> {
     }
   }
 
+  /// The time of this repeating event can't be changed in its calendar.
+  void _explainLocked() {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+            tr("Changing the time of a repeating event isn't supported here."))));
+  }
+
   Future<void> _pickTimes() async {
     final e = _event;
     if (e != null && _multiDay(e)) return _details();
@@ -314,6 +321,7 @@ class _EventComposerState extends State<_EventComposer> {
     final timed = _start != null && _end != null;
     final active = editing || _focus.hasFocus || _title.text.isNotEmpty;
     final multi = editing && _multiDay(_event!);
+    final locked = editing && !_event!.canChangeOccurrence;
     final line = _LineScope.of(context);
     return SizedBox(
       height: line,
@@ -359,8 +367,10 @@ class _EventComposerState extends State<_EventComposer> {
             _ChipSlot(editing ? CalendarService.instance.calendarColor(_event!.calendarId) : _chosen?.color),
           TextFieldTapRegion(
             child: InkWell(
-              onTap: _pickTimes,
-              onLongPress: timed && !multi ? () => setState(() => _start = _end = null) : null,
+              onTap: locked ? _explainLocked : _pickTimes,
+              onLongPress: timed && !multi && !locked
+                  ? () => setState(() => _start = _end = null)
+                  : null,
               child: SizedBox(
                 width: (editing ? 52 + 36 : 92) - _ChipSlot.width(context),
                 child: FittedBox(
@@ -910,6 +920,7 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
   late bool _busy = _d.extras.busy ?? true;
   late bool _recurring = _d.recurring;
   late bool _canChangeRepeat = _d.canChangeRepeat;
+  late bool _canChangeOccurrence = _d.canChangeOccurrence;
   late String _loadedUrl = _d.extras.url ?? '';
   bool _touchedReminders = false, _touchedRepeat = false, _touchedBusy = false;
   bool _loading = false;
@@ -945,6 +956,7 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
           _loadedUrl = x.url ?? '';
           _recurring = full.recurring;
           _canChangeRepeat = full.canChangeRepeat;
+          _canChangeOccurrence = full.canChangeOccurrence;
         });
       });
     }
@@ -1025,6 +1037,11 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
       }
     }
   }
+
+  /// The calendar can't move just this occurrence of a repeating event; it
+  /// can once the event no longer repeats.
+  bool get _timeLocked =>
+      !_canChangeOccurrence && !(_touchedRepeat && _repeat == null);
 
   /// The end picked lies before the start; saving waits until it is fixed
   /// rather than guess which of the two was meant.
@@ -1111,13 +1128,13 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                       style: TextStyle(fontSize: 12, color: _mutedColor)))),
           TextButton(
               style: wrong,
-              onPressed: () => _pickDate(start),
+              onPressed: _timeLocked ? null : () => _pickDate(start),
               child: Text(_date(v))),
           if (!_allDay) ...[
             const SizedBox(width: 12),
             TextButton(
                 style: wrong,
-                onPressed: () => _pickTime(start),
+                onPressed: _timeLocked ? null : () => _pickTime(start),
                 child: Text(_hm(TimeOfDay(hour: v.hour, minute: v.minute)))),
           ],
         ]),
@@ -1219,10 +1236,37 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
     );
   }
 
+  /// A line saying what this calendar can't do, under what it concerns.
+  Widget _limit(String text) => Padding(
+        padding: const EdgeInsets.only(left: 80, bottom: 4),
+        child: Row(children: [
+          Icon(Icons.info_outline, size: 14, color: _mutedColor),
+          const SizedBox(width: 6),
+          Expanded(
+              child: Text(text,
+                  style: TextStyle(fontSize: 12, color: _mutedColor))),
+        ]),
+      );
+
   /// Removing the event, at the top of the sheet where it is easy to find
   /// (and not under the keyboard); it asks once more before it goes.
   List<Widget> _removeButtons(BuildContext context) {
     final red = Theme.of(context).colorScheme.error;
+    if (!_canChangeOccurrence) {
+      // Shown, so it is clear why it can't be used.
+      return [
+        Tooltip(
+          triggerMode: TooltipTriggerMode.tap,
+          message: tr(
+              "Deleting a repeating event isn't supported here; it would remove every occurrence."),
+          child: TextButton.icon(
+            onPressed: null,
+            icon: const Icon(Icons.delete_outline, size: 18),
+            label: Text(tr('Delete')),
+          ),
+        ),
+      ];
+    }
     if (!_confirmDelete) {
       return [
         TextButton.icon(
@@ -1278,10 +1322,13 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(tr('All day')),
                 value: _allDay,
-                onChanged: (v) => setState(() => _allDay = v),
+                onChanged:
+                    _timeLocked ? null : (v) => setState(() => _allDay = v),
               ),
               _row(tr('Starts'), _start, true),
               _row(tr('Ends'), _end, false),
+              if (_timeLocked)
+                _limit(tr("Changing the time of a repeating event isn't supported here.")),
               if (_endsBeforeStart)
                 Padding(
                   padding: const EdgeInsets.only(left: 80, bottom: 4),

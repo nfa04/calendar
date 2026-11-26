@@ -79,6 +79,7 @@ class CalendarEvent {
     this.extras = const EventExtras(),
     this.recurring = false,
     this.canChangeRepeat = true,
+    this.canChangeOccurrence = true,
   });
 
   /// Opaque, provider-specific id identifying this event (or occurrence of a
@@ -103,6 +104,10 @@ class CalendarEvent {
   /// Whether the backend can change how this event repeats.
   final bool canChangeRepeat;
 
+  /// Whether this occurrence can be moved or deleted on its own (CalDAV
+  /// repeating events can't: the change would hit every occurrence).
+  final bool canChangeOccurrence;
+
   CalendarEvent copyWith({
     String? id,
     String? title,
@@ -115,6 +120,7 @@ class CalendarEvent {
     EventExtras? extras,
     bool? recurring,
     bool? canChangeRepeat,
+    bool? canChangeOccurrence,
   }) => CalendarEvent(
     id: id ?? this.id,
     calendarId: calendarId,
@@ -128,6 +134,7 @@ class CalendarEvent {
     extras: extras ?? this.extras,
     recurring: recurring ?? this.recurring,
     canChangeRepeat: canChangeRepeat ?? this.canChangeRepeat,
+    canChangeOccurrence: canChangeOccurrence ?? this.canChangeOccurrence,
   );
 }
 

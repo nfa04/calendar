@@ -556,6 +556,8 @@ class _Edit {
         extras: extras?.over(e.extras) ?? e.extras,
         recurring: extras?.repeat == null ? e.recurring : extras!.repeat!.isNotEmpty,
         canChangeRepeat: e.canChangeRepeat,
+        // No longer repeating: an ordinary event again.
+        canChangeOccurrence: extras?.repeat == '' || e.canChangeOccurrence,
       );
 
   Map<String, Object?> toJson() => {
@@ -635,6 +637,7 @@ Map<String, Object?> _eventToJson(CalendarEvent e) => {
       if (!e.extras.isEmpty) 'x': e.extras.toJson(),
       if (e.recurring) 'rec': true,
       if (!e.canChangeRepeat) 'norep': true,
+      if (!e.canChangeOccurrence) 'noocc': true,
     };
 
 CalendarEvent _eventFromJson(Map<String, dynamic> m) => CalendarEvent(
@@ -650,6 +653,7 @@ CalendarEvent _eventFromJson(Map<String, dynamic> m) => CalendarEvent(
       extras: EventExtras.fromJson(m['x'] as Map<String, dynamic>?),
       recurring: m['rec'] == true,
       canChangeRepeat: m['norep'] != true,
+      canChangeOccurrence: m['noocc'] != true,
     );
 
 List<Map<String, String>>? _peopleToJson(List<Attendee>? list) => list == null

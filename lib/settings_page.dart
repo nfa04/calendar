@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:file_picker/file_picker.dart';
@@ -803,6 +804,13 @@ class _EffectsSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fx = EffectsSettings.instance;
+    // A single page (as the planner decides it: by the width now) always
+    // slides, so there is no curl to choose. Only phones can vibrate (iPads
+    // and computers can't).
+    final singlePage = MediaQuery.sizeOf(context).width < 600;
+    final canVibrate = MediaQuery.sizeOf(context).shortestSide < 600 &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
     return ListenableBuilder(
       listenable: fx,
       builder: (context, _) => Column(
@@ -814,22 +822,25 @@ class _EffectsSection extends StatelessWidget {
                 style: TextStyle(
                     fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
           ),
-          SwitchListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-            title: Text(tr('Page-turn animation')),
-            subtitle: Text(
-                tr('Curl the page when paging through weeks, months and years')),
-            value: fx.pageTurn,
-            onChanged: fx.setPageTurn,
-          ),
-          SwitchListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-            title: Text(tr('Slide pages instead')),
-            subtitle: Text(tr(
-                'Pages follow a finger or the mouse sideways, as on a phone')),
-            value: fx.pageSlide,
-            onChanged: fx.setPageSlide,
-          ),
+          if (!singlePage) ...[
+            SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: Text(tr('Page-turn animation')),
+              subtitle: Text(
+                  tr('Curl the page when paging through weeks, months and years')),
+              value: fx.pageTurn,
+              // Sliding pages don't curl, whatever this says.
+              onChanged: fx.pageSlide ? null : fx.setPageTurn,
+            ),
+            SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: Text(tr('Slide pages instead')),
+              subtitle: Text(tr(
+                  'Pages follow a finger or the mouse sideways, as on a phone')),
+              value: fx.pageSlide,
+              onChanged: fx.setPageSlide,
+            ),
+          ],
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
             title: Text(tr('Paper texture')),
@@ -873,14 +884,14 @@ class _EffectsSection extends StatelessWidget {
             value: fx.writingSound,
             onChanged: fx.setWritingSound,
           ),
-          SwitchListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-            title: Text(tr('Vibration')),
-            subtitle: Text(
-                tr('A light tap when a page turns (phones only; iPads have no vibration)')),
-            value: fx.haptics,
-            onChanged: fx.setHaptics,
-          ),
+          if (canVibrate)
+            SwitchListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: Text(tr('Vibration')),
+              subtitle: Text(tr('A light tap when a page turns')),
+              value: fx.haptics,
+              onChanged: fx.setHaptics,
+            ),
           Padding(
             padding: EdgeInsets.fromLTRB(24, 12, 24, 8),
             child: Text(tr('Paper colour')),

@@ -75,6 +75,11 @@ void main() {
     expect(() => applyEdits(rec, start: DateTime.utc(2026, 1, 6)),
         throwsA(isA<CalendarException>()));
     expect(applyEdits(rec, title: 'ok'), contains('SUMMARY:ok'));
+    // So the editor doesn't offer what the server would refuse.
+    expect(parseEvents(rec, id: 'i', calendarId: 'c').first.canChangeOccurrence,
+        isFalse);
+    expect(parseEvents(_ics, id: 'i', calendarId: 'c').single.canChangeOccurrence,
+        isTrue);
   });
 
   test('reads reminders, repeat, busy/free and link; alarms keep to themselves', () {
