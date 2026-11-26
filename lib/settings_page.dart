@@ -5,8 +5,8 @@ import 'package:file_picker/file_picker.dart';
 
 import 'package:flutter_contacts/flutter_contacts.dart' as contacts;
 
+import 'account_setup.dart';
 import 'calendar/accounts.dart';
-import 'calendar/caldav_provider.dart';
 import 'contact_accounts.dart';
 import 'calendar/calendar_service.dart';
 import 'effects_settings.dart';
@@ -463,14 +463,6 @@ class _AccountsSectionState extends State<_AccountsSection> {
   /// The Google account being signed in, so the tap can cancel it.
   CalendarAccount? _signingIn;
 
-  /// The notebook is kept in one account; a different one means a different
-  /// copy, so sync starts over when that account changes.
-  Future<void> _notebookMayHaveChanged(CalendarAccount? before) async {
-    if (identical(before, _accounts.notebook)) return;
-    await SyncEngine.instance.reset();
-    SyncEngine.instance.syncNow();
-  }
-
   void _changed() {
     if (!mounted) return;
     setState(() {});
@@ -478,16 +470,7 @@ class _AccountsSectionState extends State<_AccountsSection> {
   }
 
   Future<void> _addCalDav([CalendarAccount? existing]) async {
-    final before = _accounts.notebook;
-    final account = existing ?? _accounts.blank(AccountKind.caldav);
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => _CalDavDialog(account: account, initial: account.dav!.config),
-    );
-    if (saved != true) return;
-    await _accounts.keep(account);
-    await _notebookMayHaveChanged(before);
-    _changed();
+    if (await AccountSetup.addCalDav(context, existing)) _changed();
   }
 
   Future<void> _addGoogle() async {
@@ -497,25 +480,8 @@ class _AccountsSectionState extends State<_AccountsSection> {
       await account.google!.cancelSignIn();
       return;
     }
-    final before = _accounts.notebook;
-    final blank = _accounts.blank(AccountKind.google);
-    setState(() => _signingIn = blank);
-    String? problem;
-    try {
-      if (await blank.google!.signIn()) {
-        if (_accounts.isDuplicate(blank, email: blank.google!.email)) {
-          await blank.google!.signOut();
-          problem = tr('This account is already added.');
-        } else {
-          await _accounts.keep(blank);
-          await _notebookMayHaveChanged(before);
-        }
-      }
-    } on CalendarException catch (e) {
-      problem = e.message;
-    } catch (e) {
-      problem = 'Google sign-in failed: $e';
-    }
+    final problem =
+        await AccountSetup.addGoogle((a) => setState(() => _signingIn = a));
     if (!mounted) return;
     setState(() => _signingIn = null);
     if (problem != null) {
@@ -525,13 +491,7 @@ class _AccountsSectionState extends State<_AccountsSection> {
   }
 
   Future<void> _remove(CalendarAccount account) async {
-    final wasNotebook = identical(account, _accounts.notebook);
-    await _accounts.remove(account);
-    if (wasNotebook) {
-      if (account.dav != null) await SyncEngine.instance.setEnabled(false);
-      await SyncEngine.instance.reset();
-      SyncEngine.instance.syncNow();
-    }
+    await AccountSetup.remove(account);
     _changed();
   }
 
@@ -585,214 +545,6 @@ class _AccountsSectionState extends State<_AccountsSection> {
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2)),
           ),
-      ],
-    );
-  }
-}
-
-/// A known CalDAV provider, so people don't have to look up server addresses.
-class _Preset {
-  const _Preset(
-    this.name, {
-    this.url,
-    this.hostLabel,
-    this.hostHint,
-    this.path = '',
-    this.userLabel = 'Email address',
-    this.help,
-  });
-
-  final String name;
-
-  /// Fixed server address; null when the user supplies a host or full URL.
-  final String? url;
-
-  /// When set, the user types just a host and [path] is appended.
-  final String? hostLabel, hostHint;
-  final String path;
-  final String userLabel;
-  final String? help;
-
-  bool get asksHost => hostLabel != null;
-  bool get custom => url == null && !asksHost;
-}
-
-const _presets = <_Preset>[
-  _Preset('iCloud',
-      url: 'https://caldav.icloud.com',
-      userLabel: 'Apple ID',
-      help: 'Use an app-specific password, not your Apple ID password: '
-          'appleid.apple.com → Sign-In and Security → App-Specific Passwords.'),
-  _Preset('Fastmail',
-      url: 'https://caldav.fastmail.com/dav/',
-      help: 'Create an app password for CalDAV in Fastmail\'s '
-          'Privacy & Security settings.'),
-  _Preset('Nextcloud',
-      hostLabel: 'Nextcloud address',
-      hostHint: 'cloud.example.com',
-      path: '/remote.php/dav',
-      userLabel: 'User name',
-      help: 'Create an app password under Settings → Security.'),
-  _Preset('Mailbox.org', url: 'https://dav.mailbox.org/'),
-  _Preset('Posteo', url: 'https://posteo.de:8443/'),
-  _Preset('GMX', url: 'https://caldav.gmx.net'),
-  _Preset('Yahoo',
-      url: 'https://caldav.calendar.yahoo.com',
-      help: 'Create an app password in your Yahoo account security settings.'),
-  _Preset('Other / self-hosted',
-      hostLabel: 'Server address',
-      hostHint: 'https://example.org/dav/',
-      userLabel: 'User name',
-      help: 'Radicale, Baikal, Synology, SOGo and other CalDAV servers.'),
-];
-
-class _CalDavDialog extends StatefulWidget {
-  const _CalDavDialog({required this.account, this.initial});
-
-  /// Where the login is saved.
-  final CalendarAccount account;
-  final CalDavConfig? initial;
-
-  @override
-  State<_CalDavDialog> createState() => _CalDavDialogState();
-}
-
-class _CalDavDialogState extends State<_CalDavDialog> {
-  late _Preset _preset = _guess(widget.initial?.url);
-  late final _host = TextEditingController(text: _hostFrom(widget.initial?.url));
-  late final _user = TextEditingController(text: widget.initial?.username);
-  late final _pass = TextEditingController(text: widget.initial?.password);
-  bool _busy = false;
-  String? _error;
-
-  static _Preset _guess(String? url) {
-    if (url == null) return _presets.first;
-    for (final p in _presets) {
-      if (p.url == url) return p;
-    }
-    if (url.endsWith('/remote.php/dav')) {
-      return _presets.firstWhere((p) => p.name == 'Nextcloud');
-    }
-    return _presets.last;
-  }
-
-  String _hostFrom(String? url) {
-    if (url == null) return '';
-    final preset = _guess(url);
-    if (preset.url != null) return '';
-    if (preset.path.isNotEmpty && url.endsWith(preset.path)) {
-      return Uri.parse(url).host;
-    }
-    return url;
-  }
-
-  @override
-  void dispose() {
-    _host.dispose();
-    _user.dispose();
-    _pass.dispose();
-    super.dispose();
-  }
-
-  String get _url {
-    if (_preset.url != null) return _preset.url!;
-    var h = _host.text.trim();
-    if (h.isEmpty) return '';
-    if (!h.contains('://')) h = 'https://$h';
-    while (h.endsWith('/')) {
-      h = h.substring(0, h.length - 1);
-    }
-    // A pasted full address is used as is.
-    if (_preset.path.isNotEmpty && !h.contains('/remote.php')) h += _preset.path;
-    return h;
-  }
-
-  Future<void> _connect() async {
-    final config =
-        CalDavConfig(url: _url, username: _user.text.trim(), password: _pass.text);
-    if (config.url.isEmpty || config.username.isEmpty || config.password.isEmpty) {
-      setState(() => _error = tr('Please fill in every field.'));
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      if (CalendarAccounts.instance.isDuplicate(widget.account,
-          url: config.url, user: config.username)) {
-        throw CalendarException(tr('This account is already added.'));
-      }
-      final dav = widget.account.dav!;
-      await dav.test(config);
-      await dav.save(config);
-      if (mounted) Navigator.pop(context, true);
-    } on CalendarException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(tr('Add a calendar account')),
-      content: SingleChildScrollView(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          DropdownButtonFormField<_Preset>(
-            initialValue: _preset,
-            isExpanded: true,
-            decoration: InputDecoration(labelText: tr('Provider')),
-            items: [
-              for (final p in _presets)
-                DropdownMenuItem(value: p, child: Text(p.name)),
-            ],
-            onChanged: (p) => setState(() {
-              _preset = p!;
-              _error = null;
-            }),
-          ),
-          if (_preset.asksHost)
-            TextField(
-              controller: _host,
-              keyboardType: TextInputType.url,
-              autocorrect: false,
-              decoration: InputDecoration(
-                  labelText: _preset.hostLabel == null ? null : tr(_preset.hostLabel!), hintText: _preset.hostHint),
-            ),
-          TextField(
-            controller: _user,
-            autocorrect: false,
-            keyboardType: TextInputType.emailAddress,
-            decoration: InputDecoration(labelText: tr(_preset.userLabel)),
-          ),
-          TextField(
-            controller: _pass,
-            obscureText: true,
-            decoration: InputDecoration(labelText: tr('App password')),
-          ),
-          if (_preset.help != null) ...[
-            const SizedBox(height: 12),
-            Text(tr(_preset.help!),
-                style: const TextStyle(fontSize: 12, color: Color(0xFF9A9A9F))),
-          ],
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(_error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ],
-        ]),
-      ),
-      actions: [
-        TextButton(
-            onPressed: _busy ? null : () => Navigator.pop(context),
-            child: Text(tr('Cancel'))),
-        TextButton(
-            onPressed: _busy ? null : _connect,
-            child: Text(_busy ? tr('Connecting…') : tr('Connect'))),
       ],
     );
   }

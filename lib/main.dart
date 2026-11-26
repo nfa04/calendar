@@ -10,6 +10,7 @@ import 'effects_settings.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
 import 'notes_book.dart';
+import 'onboarding.dart';
 import 'page_themes.dart';
 import 'reminders/reminders.dart';
 import 'photos.dart';
@@ -45,7 +46,9 @@ Future<void> main(List<String> args) async {
   // The notebook lives in the first account that is set up.
   SyncEngine.instance.backend = AutoSyncBackend.of(
       () => [for (final a in CalendarAccounts.instance.slots) a.sync]);
-  runApp(CalendarApp(store: store, notes: notes, dayColors: dayColors));
+  final welcome = await Onboarding.needed();
+  runApp(CalendarApp(
+      store: store, notes: notes, dayColors: dayColors, welcome: welcome));
   // Not awaited: the first schedule needs the calendars, which can be slow.
   unawaited(Reminders.instance.start());
 }
@@ -56,11 +59,15 @@ class CalendarApp extends StatelessWidget {
     required this.store,
     required this.notes,
     required this.dayColors,
+    this.welcome = false,
   });
 
   final PlannerStore store;
   final Notes notes;
   final Map<String, int> dayColors;
+
+  /// Whether this is the first launch, which starts with the welcome.
+  final bool welcome;
 
   @override
   Widget build(BuildContext context) {
@@ -88,7 +95,10 @@ class CalendarApp extends StatelessWidget {
               // A tap beside a selected photo lets go of it.
               child: PhotoDeselect(child: child!));
         },
-        home: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
+        home: OnboardingGate(
+          show: welcome,
+          child: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
+        ),
       ),
     );
   }

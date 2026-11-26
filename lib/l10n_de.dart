@@ -456,4 +456,23 @@ const deStrings = <String, String>{
   'set up the account first': 'erst das Konto einrichten',
   'This account is already added.': 'Dieses Konto ist bereits hinzugefügt.',
   'The account of this calendar was removed.': 'Das Konto dieses Kalenders wurde entfernt.',
+  'Skip': 'Überspringen',
+  'Your calendar, written by hand': 'Dein Kalender, von Hand geschrieben',
+  'A notebook for your days: plan on paper-like pages, write and draw with a pen, and keep photos beside your plans.':
+      'Ein Notizbuch für deine Tage: plane auf papierähnlichen Seiten, schreibe und zeichne mit dem Stift und lege Fotos neben deine Pläne.',
+  'Turn the pages': 'Blätter um',
+  'Swipe sideways to turn the page. Pinch to zoom out from the week to the month and the year, and back in.':
+      'Wische zur Seite, um umzublättern. Zieh zwei Finger zusammen, um von der Woche zum Monat und zum Jahr herauszuzoomen, und auseinander, um wieder hineinzuzoomen.',
+  'Where are your events?': 'Wo sind deine Termine?',
+  'Connect the calendar you already use, and its events appear in your notebook.':
+      'Verbinde den Kalender, den du schon benutzt, und seine Termine erscheinen in deinem Notizbuch.',
+  'Calendar on this device': 'Kalender auf diesem Gerät',
+  'The Calendar app and the accounts in it':
+      'Die Kalender-App und die Konten darin',
+  'No access to the calendar. You can allow it in the device settings, or choose another way.':
+      'Kein Zugriff auf den Kalender. Du kannst ihn in den Geräteeinstellungen erlauben oder einen anderen Weg wählen.',
+  'Open my calendar': 'Meinen Kalender öffnen',
+  'Not now': 'Jetzt nicht',
+  'You can connect a calendar at any time in Settings.':
+      'Du kannst jederzeit in den Einstellungen einen Kalender verbinden.',
 };

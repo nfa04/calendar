@@ -32,6 +32,10 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
     return device;
   }
 
+  /// Whether this device has a calendar of its own to read (phones and
+  /// tablets; the accounts are separate).
+  bool get deviceAvailable => device.isAvailable;
+
   /// Places a new calendar can be created right now.
   List<CalendarTarget> get creatableTargets => [
         if (device.isAvailable &&

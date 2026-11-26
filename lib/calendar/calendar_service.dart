@@ -147,6 +147,12 @@ class CalendarService {
     return p is CompositeCalendarProvider ? p.creatableTargets : const [];
   }
 
+  /// Whether the device has a calendar of its own to offer.
+  bool get deviceAvailable {
+    final p = _provider;
+    return p is CompositeCalendarProvider && p.deviceAvailable;
+  }
+
   /// Account kinds with no account yet (to point the user to setting one up).
   List<AccountKind> get kindsWithoutAccount {
     final p = _provider;
