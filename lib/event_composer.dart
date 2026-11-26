@@ -169,9 +169,17 @@ class _EventComposerState extends State<_EventComposer> {
         helpText: tr('START TIME'),
       );
       if (start == null || !mounted) return;
+      // The end offered keeps the event as long as it was (an hour for a
+      // new one), as moving the start in the details does.
+      final s0 = _start, e0 = _end;
+      var length = s0 == null || e0 == null
+          ? 0
+          : ((e0.hour * 60 + e0.minute) - (s0.hour * 60 + s0.minute)) % (24 * 60);
+      if (length == 0) length = 60;
+      final endMinutes = (start.hour * 60 + start.minute + length) % (24 * 60);
       final end = await showTimePicker(
         context: context,
-        initialTime: _end ?? TimeOfDay(hour: (start.hour + 1) % 24, minute: start.minute),
+        initialTime: TimeOfDay(hour: endMinutes ~/ 60, minute: endMinutes % 60),
         helpText: tr('END TIME'),
       );
       if (end == null || !mounted) return;
@@ -1018,18 +1026,23 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
     }
   }
 
+  /// The end picked lies before the start; saving waits until it is fixed
+  /// rather than guess which of the two was meant.
+  bool get _endsBeforeStart => _allDay
+      ? DateTime(_end.year, _end.month, _end.day)
+          .isBefore(DateTime(_start.year, _start.month, _start.day))
+      : _end.isBefore(_start);
+
   void _save() {
     final title = _title.text.trim();
-    if (title.isEmpty) return;
+    if (title.isEmpty || _endsBeforeStart) return;
     DateTime start, end;
     if (_allDay) {
       start = DateTime(_start.year, _start.month, _start.day);
-      var last = DateTime(_end.year, _end.month, _end.day);
-      if (last.isBefore(start)) last = start;
-      end = DateTime(last.year, last.month, last.day + 1);
+      end = DateTime(_end.year, _end.month, _end.day + 1);
     } else {
       start = _start;
-      end = _end.isAfter(_start) ? _end : _start.add(const Duration(hours: 1));
+      end = _end;
     }
     final url = _url.text.trim();
     final notes = _notes.text.trim();
@@ -1080,7 +1093,13 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
         ));
   }
 
-  Widget _row(String label, DateTime v, bool start) => Padding(
+  Widget _row(String label, DateTime v, bool start) {
+    // The end shows in red while it is before the start.
+    final wrong = !start && _endsBeforeStart
+        ? TextButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.error)
+        : null;
+    return Padding(
         padding: EdgeInsets.zero,
         child: Row(children: [
           SizedBox(
@@ -1091,15 +1110,19 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                   child: Text(label,
                       style: TextStyle(fontSize: 12, color: _mutedColor)))),
           TextButton(
-              onPressed: () => _pickDate(start), child: Text(_date(v))),
+              style: wrong,
+              onPressed: () => _pickDate(start),
+              child: Text(_date(v))),
           if (!_allDay) ...[
             const SizedBox(width: 12),
             TextButton(
+                style: wrong,
                 onPressed: () => _pickTime(start),
                 child: Text(_hm(TimeOfDay(hour: v.hour, minute: v.minute)))),
           ],
         ]),
       );
+  }
 
   /// A label in the left column, as for the start and end.
   Widget _labelled(String label, Widget child) => Padding(
@@ -1259,6 +1282,14 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
               ),
               _row(tr('Starts'), _start, true),
               _row(tr('Ends'), _end, false),
+              if (_endsBeforeStart)
+                Padding(
+                  padding: const EdgeInsets.only(left: 80, bottom: 4),
+                  child: Text(tr('Ends before it starts'),
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.error)),
+                ),
               const Divider(height: 28),
               if (_creating && writable.length > 1)
                 _labelled(
@@ -1380,7 +1411,7 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                     onPressed: () => Navigator.pop(context),
                     child: Text(tr('Cancel'))),
                 TextButton(
-                    onPressed: _save,
+                    onPressed: _endsBeforeStart ? null : _save,
                     child: Text(tr(_creating ? 'Add event' : 'Save'))),
               ]),
             ],

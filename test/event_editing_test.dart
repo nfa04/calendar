@@ -239,6 +239,38 @@ void main() {
     expect(x.url, isNull, reason: 'not touched');
   });
 
+  testWidgets('an end before the start blocks saving until it is fixed',
+      (tester) async {
+    await open(tester);
+    await tester.tap(find.textContaining('Dentist'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+    Future<void> setEnd(String from, String hour) async {
+      await tester.tap(find.widgetWithText(TextButton, from));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.keyboard_outlined));
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+          of: find.byType(Dialog), matching: find.byType(TextField));
+      await tester.enterText(fields.at(0), hour);
+      await tester.enterText(fields.at(1), '00');
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+    }
+
+    await setEnd('10:00', '8');
+    expect(find.text('Ends before it starts'), findsOneWidget);
+    final save = find.widgetWithText(TextButton, 'Save');
+    expect(tester.widget<TextButton>(save).onPressed, isNull);
+
+    await setEnd('08:00', '11');
+    expect(find.text('Ends before it starts'), findsNothing);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(cal.updates, hasLength(1));
+  });
+
   testWidgets('a new event can be given details before it is added', (tester) async {
     await open(tester);
     final tuesday = find.widgetWithText(TextField, 'New event…').at(1);

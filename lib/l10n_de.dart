@@ -383,6 +383,7 @@ const deStrings = <String, String>{
   'More details': 'Weitere Angaben',
   'New event': 'Neuer Termin',
   'Event details': 'Termindetails',
+  'Ends before it starts': 'Endet vor dem Beginn',
   'Reminders': 'Erinnerungen',
   "Calendar's default": 'Standard des Kalenders',
   'Add a reminder': 'Erinnerung hinzufügen',
