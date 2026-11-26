@@ -13,8 +13,7 @@ typedef CreateEvent = Future<void> Function({
   EventExtras extras,
 });
 
-String _hm(TimeOfDay t) =>
-    '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+String _hm(TimeOfDay t) => hourMinute(t.hour, t.minute);
 
 /// Whether [e] runs over more than its first day (then only the details
 /// sheet can change its time).
@@ -983,9 +982,6 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
     if (picked != null && mounted) setState(() => _people = picked);
   }
 
-  static String _date(DateTime d) =>
-      '${shortDay(d.weekday)} ${d.day} ${shortMonth(d.month)} ${d.year}';
-
   Future<void> _pickDate(bool start) async {
     final cur = start ? _start : _end;
     final d = await showDatePicker(
@@ -1129,7 +1125,7 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
           TextButton(
               style: wrong,
               onPressed: _timeLocked ? null : () => _pickDate(start),
-              child: Text(_date(v))),
+              child: Text(shortDate(v))),
           if (!_allDay) ...[
             const SizedBox(width: 12),
             TextButton(

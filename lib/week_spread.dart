@@ -1397,7 +1397,7 @@ class _MenuDrawer extends StatelessWidget {
   final VoidCallback onExport;
   final _PhoneActions? phoneActions;
 
-  /// Null where a picture makes no sense (year, notes).
+  /// Opens the page picture of the open week, month, year or notes.
   final VoidCallback? onTheme;
   final _ViewMode mode;
   final ValueChanged<_ViewMode> onSelectMode;
@@ -1446,16 +1446,26 @@ class _MenuDrawer extends StatelessWidget {
                       listenable: SyncEngine.instance,
                       builder: (context, _) {
                         final sync = SyncEngine.instance;
+                        // As the header's: turning while it syncs.
                         return IconButton(
                           tooltip: sync.error ?? tr('Sync now'),
-                          icon: Icon(
-                            sync.error != null
-                                ? Icons.sync_problem
-                                : Icons.sync,
-                            color: sync.error != null
-                                ? Theme.of(context).colorScheme.error
-                                : _inkColor,
-                          ),
+                          icon: sync.running
+                              ? SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: _inkColor,
+                                  ),
+                                )
+                              : Icon(
+                                  sync.error != null
+                                      ? Icons.sync_problem
+                                      : Icons.sync,
+                                  color: sync.error != null
+                                      ? Theme.of(context).colorScheme.error
+                                      : _inkColor,
+                                ),
                           onPressed: sync.running ? null : a.onSync,
                         );
                       },
@@ -1670,7 +1680,8 @@ class _Header extends StatelessWidget {
         ],
         if (monthGrid != null)
           IconButton(
-            tooltip: monthGrid! ? tr('List view') : tr('Grid view'),
+            // Named as in settings.
+            tooltip: monthGrid! ? tr('List') : tr('Calendar grid'),
             onPressed: onToggleGrid,
             icon: Icon(
               monthGrid! ? Icons.view_agenda_outlined : Icons.grid_view,
@@ -1689,10 +1700,12 @@ class _Header extends StatelessWidget {
             ),
           ),
         IconButton(
+          tooltip: tr('Previous'),
           onPressed: onPrev,
           icon: Icon(Icons.chevron_left, color: _inkColor),
         ),
         IconButton(
+          tooltip: tr('Next'),
           onPressed: onNext,
           icon: Icon(Icons.chevron_right, color: _inkColor),
         ),
@@ -2908,7 +2921,6 @@ class _EventLine extends StatefulWidget {
 class _EventLineState extends State<_EventLine> {
   final _peopleTap = TapGestureRecognizer();
 
-  static String _two(int n) => n.toString().padLeft(2, '0');
 
   @override
   void dispose() {
@@ -2927,7 +2939,7 @@ class _EventLineState extends State<_EventLine> {
         ? ''
         : e.isAllDay
         ? tr('All day')
-        : '${_two(e.start.hour)}:${_two(e.start.minute)}';
+        : timeOf(e.start);
     final people = e == null ? const <Attendee>[] : eventPeople(e);
     return InkWell(
       onTap: onTap,
@@ -3174,7 +3186,6 @@ class _DayRow extends StatelessWidget {
   /// Smaller type for phones.
   final bool dense;
 
-  static String _two(int n) => n.toString().padLeft(2, '0');
 
   @override
   Widget build(BuildContext context) {
@@ -3248,7 +3259,7 @@ class _DayRow extends StatelessWidget {
                               if (!events[i].isAllDay)
                                 TextSpan(
                                   text:
-                                      '${_two(events[i].start.hour)}:${_two(events[i].start.minute)} ',
+                                      '${timeOf(events[i].start)} ',
                                   style: TextStyle(color: _mutedColor),
                                 ),
                               WidgetSpan(
@@ -3405,7 +3416,7 @@ class _InkToolbar extends StatelessWidget {
                       if (c != null) ink.setColor(InkPalette.fromColor(c));
                     },
                     child: Tooltip(
-                      message: tr('Color wheel'),
+                      message: tr('Colour wheel'),
                       child: Padding(
                         padding: const EdgeInsets.all(8),
                         child: Container(

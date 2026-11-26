@@ -176,7 +176,8 @@ class NotebookPdf {
             date: date,
             weekend: i >= 5);
       } else {
-        _daySection(cv, box, key: 'notes-${dayKey(monday)}', title: 'EXTRA NOTES');
+        _daySection(cv, box,
+            key: 'notes-${dayKey(monday)}', title: tr('EXTRA NOTES'));
       }
     }
   }
@@ -333,9 +334,7 @@ class NotebookPdf {
       for (var i = 0; i < count; i++) {
         final e = events[i];
         final base = body.top + line * _lineHeight + 19;
-        final time = e.isAllDay
-            ? 'All day'
-            : '${e.start.hour.toString().padLeft(2, '0')}:${e.start.minute.toString().padLeft(2, '0')}';
+        final time = e.isAllDay ? tr('All day') : timeOf(e.start);
         cv.text(time, body.left, base, size: 12, color: _muted);
         final cal = source.calendar?.call(e.calendarId)?.color;
         if (cal != null) {
@@ -593,7 +592,7 @@ class NotebookPdf {
   }
 
   void _notesArea(_Cv cv, Rect area, String note) {
-    cv.text('NOTES', area.left, area.top + 16, size: 12, color: _muted, spacing: 1.2);
+    cv.text(tr('NOTES'), area.left, area.top + 16, size: 12, color: _muted, spacing: 1.2);
     final body = Rect.fromLTRB(area.left, area.top + 22, area.right, area.bottom);
     cv.save();
     cv.clip(body);
@@ -610,7 +609,7 @@ class NotebookPdf {
     cv.text(monthNames[month.month - 1], inner.left, inner.top + titleSize, size: titleSize, color: _ink, thin: true);
     final lettersTop = inner.top + titleSize * 1.25 + 2;
     for (var i = 0; i < 7; i++) {
-      final l = 'MTWTFSS'[i];
+      final l = dayNames[i][0];
       cv.text(l, inner.left + i * dayW + (dayW - cv.measure(l, font - 1)) / 2,
           lettersTop + font - 1, size: font - 1, color: _muted);
     }

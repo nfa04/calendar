@@ -80,8 +80,11 @@ class CalendarApp extends StatelessWidget {
         builder: (context, child) {
           Palette.dark = Theme.of(context).brightness == Brightness.dark;
           L10n.setLocale(Localizations.localeOf(context));
-          // A new language rebuilds everything, so no screen keeps old text.
-          return KeyedSubtree(key: ValueKey(L10n.lang), child: child!);
+          L10n.setClock(MediaQuery.alwaysUse24HourFormatOf(context));
+          // A new language or clock rebuilds everything, so no screen keeps
+          // old text.
+          return KeyedSubtree(
+              key: ValueKey((L10n.lang, L10n.use24h)), child: child!);
         },
         home: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
       ),

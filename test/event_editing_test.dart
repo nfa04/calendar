@@ -98,7 +98,8 @@ void main() {
   Future<void> open(WidgetTester tester,
       {Size size = const Size(2100, 3360),
       List<Attendee> people = const [],
-      bool canChangeOccurrence = true}) async {
+      bool canChangeOccurrence = true,
+      bool clock24 = true}) async {
     cal = _Calendar([
       CalendarEvent(
           id: 'dentist',
@@ -110,6 +111,10 @@ void main() {
           end: monday.add(const Duration(hours: 10))),
     ]);
     CalendarService.instance = CalendarService(cal);
+    // Tests run as an Android device, whose clock setting the app follows.
+    tester.platformDispatcher.alwaysUse24HourFormatTestValue = clock24;
+    addTearDown(tester.platformDispatcher.clearAlwaysUse24HourTestValue);
+
     SharedPreferences.setMockInitialValues({});
     final orig = FlutterError.onError;
     FlutterError.onError = (d) {
@@ -262,6 +267,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<TextButton>(find.widgetWithText(TextButton, '09:00'))
         .onPressed, isNotNull);
+  });
+
+  testWidgets('times follow the device clock: 12 hours where it is set so',
+      (tester) async {
+    await open(tester, clock24: false);
+    expect(find.textContaining('9:00 AM'), findsWidgets);
+    await tester.tap(find.textContaining('Dentist'));
+    await tester.pumpAndSettle();
+    expect(find.text('9:00 AM–10:00 AM'), findsOneWidget);
   });
 
   testWidgets('an end before the start blocks saving until it is fixed',

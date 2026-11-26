@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n.dart';
 import '../storage/planner_store.dart';
 import 'sync_backend.dart';
 
@@ -118,7 +119,7 @@ class SyncEngine extends ChangeNotifier {
     final b = backend, store = _store;
     if (!_enabled || b == null || store == null) return;
     if (!b.ready) {
-      _error = 'No account to sync with.';
+      _error = tr('No account to sync with.');
       notifyListeners();
       return;
     }

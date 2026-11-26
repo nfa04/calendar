@@ -121,13 +121,13 @@ void main() {
       (tester) async {
     await _start(tester);
     await _key(tester, LogicalKeyboardKey.arrowUp);
-    await tester.tap(find.byTooltip('Grid view'));
+    await tester.tap(find.byTooltip('Calendar grid'));
     await tester.pumpAndSettle();
     expect(EffectsSettings.instance.monthGrid, isTrue);
     // Settings switches back: the page follows.
     await EffectsSettings.instance.setMonthGrid(false);
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Grid view'), findsOneWidget);
+    expect(find.byTooltip('Calendar grid'), findsOneWidget);
   });
 
   testWidgets('the notes offer no Today', (tester) async {

@@ -95,7 +95,7 @@ String reminderBody(CalendarEvent e, DateTime now) {
     1 => tr('Tomorrow'),
     _ => '${dayNames[e.start.weekday - 1]}, ${monthDay(e.start)}',
   };
-  final time = e.isAllDay ? tr('all day') : '${_two(e.start.hour)}:${_two(e.start.minute)}';
+  final time = e.isAllDay ? tr('all day') : timeOf(e.start);
   final place = e.location?.trim() ?? '';
   return [
     '$when, $time',

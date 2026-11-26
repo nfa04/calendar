@@ -92,7 +92,7 @@ const deStrings = <String, String>{
   'With: {names}': 'Mit: {names}',
 
   // Colour and notes pages
-  'Pick a color': 'Farbe wählen',
+  'Pick a colour': 'Farbe wählen',
   'Use': 'Übernehmen',
   'Delete this page?': 'Diese Seite löschen?',
   'Its writing, text and photos go with it, on every synced device.': 'Handschrift, Text und Fotos werden mitgelöscht, auf allen synchronisierten Geräten.',
@@ -216,6 +216,7 @@ const deStrings = <String, String>{
       'Füge zuerst oben ein Kalenderkonto hinzu.',
   'Sync now': 'Jetzt synchronisieren',
   'Show less': 'Weniger anzeigen',
+  'No account to sync with.': 'Kein Konto zum Synchronisieren.',
 
   // Export
   'Preparing the PDF…': 'PDF wird vorbereitet…',
@@ -291,9 +292,9 @@ const deStrings = <String, String>{
   'MONTH VIEW': 'MONATSANSICHT',
   'List': 'Liste',
   'Calendar grid': 'Kalenderraster',
-  'List view': 'Listenansicht',
-  'Grid view': 'Rasteransicht',
-  'Color wheel': 'Farbrad',
+  'Colour wheel': 'Farbrad',
+  'Previous': 'Zurück',
+  'Next': 'Weiter',
   'Pen type': 'Stiftart',
   'Pen': 'Kugelschreiber',
   'Pencil': 'Bleistift',

@@ -40,7 +40,7 @@ class _ColorWheelDialogState extends State<_ColorWheelDialog> {
     final marker = Offset(r + math.cos(angle) * _hsv.saturation * r,
         r + math.sin(angle) * _hsv.saturation * r);
     return AlertDialog(
-      title: Text(tr('Pick a color')),
+      title: Text(tr('Pick a colour')),
       content: SizedBox(
         width: _size,
         child: SingleChildScrollView(
