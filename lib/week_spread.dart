@@ -183,10 +183,8 @@ class WeekPlannerScreen extends StatefulWidget {
 class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   _ViewMode _mode = _ViewMode.week;
-  // The month layout picked with the top-bar button; until then the default
-  // from settings applies.
-  bool? _gridPick;
-  bool get _monthGrid => _gridPick ?? EffectsSettings.instance.monthGrid;
+  // The month layout: the top-bar button and settings change the same one.
+  bool get _monthGrid => EffectsSettings.instance.monthGrid;
   late DateTime _monday = _mondayOf(DateTime.now());
   late DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
 
@@ -765,13 +763,23 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
       case _ViewMode.year:
         _setMonth(_month);
       case _ViewMode.month:
-        final now = DateTime.now();
-        final inMonth = now.year == _month.year && now.month == _month.month;
-        final day = inMonth ? now : _month;
-        _setWeek(_mondayOf(day));
+        _setWeek(_weekOfMonth(_month));
       case _ViewMode.week || _ViewMode.notebook:
         break;
     }
+  }
+
+  /// The week to open from [month]: the one left open if it is in that
+  /// month (by its Thursday), else today's in the current month, else the
+  /// one holding its first day.
+  DateTime _weekOfMonth(DateTime month) {
+    final thursday = DateTime(_monday.year, _monday.month, _monday.day + 3);
+    if (thursday.year == month.year && thursday.month == month.month) {
+      return _monday;
+    }
+    final now = DateTime.now();
+    final inMonth = now.year == month.year && now.month == month.month;
+    return _mondayOf(inMonth ? now : month);
   }
 
   /// The two pages of the current spread, or null where there is only one
@@ -928,10 +936,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     ),
   );
 
+  /// Not offered in the notes, whose pages have no date.
   void _goToToday() {
-    if (_mode == _ViewMode.notebook) {
-      return _setWeek(_mondayOf(DateTime.now()));
-    }
     if (_mode == _ViewMode.month) return _setMonth(DateTime.now());
     if (_mode == _ViewMode.year) {
       _month = DateTime(DateTime.now().year, DateTime.now().month);
@@ -951,7 +957,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     if (mode == _ViewMode.notebook) {
       setState(() => _mode = _ViewMode.notebook);
     } else if (mode == _ViewMode.week) {
-      _setWeek(_monday);
+      // From a month or year, the week zooming in would open; from the
+      // notes, the week left open.
+      _setWeek(_mode == _ViewMode.notebook ? _monday : _weekOfMonth(_month));
     } else if (mode == _ViewMode.year) {
       _setYear(
         _mode == _ViewMode.month
@@ -959,8 +967,13 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
             : DateTime(_monday.year, _monday.month, _monday.day + 3).year,
       );
     } else {
-      // Show the month containing the week currently open (by its Thursday).
-      _setMonth(DateTime(_monday.year, _monday.month, _monday.day + 3));
+      // From the year, the month the zoom would open; else the month holding
+      // the week left open (by its Thursday).
+      _setMonth(
+        _mode == _ViewMode.year
+            ? _month
+            : DateTime(_monday.year, _monday.month, _monday.day + 3),
+      );
     }
   }
 
@@ -1126,10 +1139,12 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
         // On phones the header has no room for these, so they live here.
         phoneActions: _phone
             ? _PhoneActions(
-                onToday: () {
-                  Navigator.of(context).pop();
-                  _goToToday();
-                },
+                onToday: _mode == _ViewMode.notebook
+                    ? null
+                    : () {
+                        Navigator.of(context).pop();
+                        _goToToday();
+                      },
                 onSync: () {
                   Navigator.of(context).pop();
                   _loadEvents();
@@ -1163,7 +1178,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                   onPrev: () => _shift(-1),
                   onNext: () => _shift(1),
                   compact: _phone,
-                  onToday: _goToToday,
+                  onToday: _mode == _ViewMode.notebook ? null : _goToToday,
                   onSync: () {
                     _loadEvents();
                     SyncEngine.instance.syncNow();
@@ -1175,7 +1190,10 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                   showPen:
                       _mode == _ViewMode.week || _mode == _ViewMode.notebook,
                   monthGrid: _mode == _ViewMode.month ? _monthGrid : null,
-                  onToggleGrid: () => setState(() => _gridPick = !_monthGrid),
+                  onToggleGrid: () {
+                    EffectsSettings.instance.setMonthGrid(!_monthGrid);
+                    setState(() {});
+                  },
                 ),
                 AnimatedSize(
                   duration: const Duration(milliseconds: 250),
@@ -1358,7 +1376,10 @@ class _PhoneActions {
     required this.onFilterChanged,
     this.onConnect,
   });
-  final VoidCallback onToday, onSync, onFilterChanged;
+  final VoidCallback onSync, onFilterChanged;
+
+  /// Null in the notes, which have no today.
+  final VoidCallback? onToday;
   final VoidCallback? onConnect;
 }
 
@@ -1406,11 +1427,12 @@ class _MenuDrawer extends StatelessWidget {
                     ),
                   ),
                   if (phoneActions case final a?) ...[
-                    IconButton(
-                      tooltip: tr('Today'),
-                      icon: Icon(Icons.today_outlined, color: _inkColor),
-                      onPressed: a.onToday,
-                    ),
+                    if (a.onToday case final onToday?)
+                      IconButton(
+                        tooltip: tr('Today'),
+                        icon: Icon(Icons.today_outlined, color: _inkColor),
+                        onPressed: onToday,
+                      ),
                     Builder(
                       builder: (context) => IconButton(
                         tooltip: tr('Calendars'),
@@ -1550,7 +1572,10 @@ class _Header extends StatelessWidget {
 
   /// Where the title is between two pages while one turns or slides in.
   final ValueListenable<_TitleFade?> fade;
-  final VoidCallback onMenu, onPrev, onNext, onToday, onSync, onFilterChanged;
+  final VoidCallback onMenu, onPrev, onNext, onSync, onFilterChanged;
+
+  /// Null in the notes, which have no today.
+  final VoidCallback? onToday;
 
   /// Non-null when the device calendar is available but not yet connected.
   final VoidCallback? onConnect;
@@ -1609,10 +1634,11 @@ class _Header extends StatelessWidget {
             ),
           ),
         if (!compact) ...[
-          TextButton(
-            onPressed: onToday,
-            child: Text(tr('Today'), style: TextStyle(color: _mutedColor)),
-          ),
+          if (onToday != null)
+            TextButton(
+              onPressed: onToday,
+              child: Text(tr('Today'), style: TextStyle(color: _mutedColor)),
+            ),
           _CalendarFilter(onChanged: onFilterChanged),
           ListenableBuilder(
             listenable: SyncEngine.instance,
