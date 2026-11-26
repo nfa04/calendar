@@ -175,8 +175,21 @@ class CalendarService {
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
     if (!_provider.isAvailable) return const [];
     await _loadSettings();
+    // The colours are fetched alongside, not after, the events.
+    final colors = _refreshCalendarColors();
     final events = await _provider.listEvents(start, end);
-    await _refreshCalendarColors();
+    await colors;
+    return events.where((e) => !_hidden.contains(e.calendarId)).toList();
+  }
+
+  /// The events of [listEvents] as last saved on the device, without
+  /// waiting for the online accounts; null where nothing is saved (backends
+  /// without a device copy). Shown while [listEvents] is on its way.
+  Future<List<CalendarEvent>?> savedEvents(DateTime start, DateTime end) async {
+    final p = _provider;
+    if (!p.isAvailable || p is! CompositeCalendarProvider) return null;
+    await _loadSettings();
+    final events = await p.savedEvents(start, end);
     return events.where((e) => !_hidden.contains(e.calendarId)).toList();
   }
 

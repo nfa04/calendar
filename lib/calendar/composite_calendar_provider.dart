@@ -131,6 +131,23 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) =>
       _gather((p) => p.listEvents(start, end));
 
+  /// Like [listEvents], but the online accounts answer from what is saved
+  /// on the device, so it is quick. The device calendar is local anyway.
+  Future<List<CalendarEvent>> savedEvents(DateTime start, DateTime end) async {
+    final out = <CalendarEvent>[];
+    for (final p in _active) {
+      try {
+        if (!await p.hasAccess()) continue;
+        out.addAll(p is OfflineCalendar
+            ? await p.savedEvents(start, end)
+            : await p.listEvents(start, end));
+      } catch (e) {
+        debugPrint('Saved events: $e');
+      }
+    }
+    return out;
+  }
+
   @override
   Future<String> createEvent({
     required String title,

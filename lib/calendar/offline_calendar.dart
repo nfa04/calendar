@@ -156,25 +156,51 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     List<CalendarEvent> base;
     try {
       base = await inner.listEvents(start, end);
-      await _store?.replaceCachedEvents(source, start, end, [
-        for (final e in base)
-          (
-            e.start.millisecondsSinceEpoch,
-            e.end.millisecondsSinceEpoch,
-            jsonEncode(_eventToJson(e)),
-          ),
-      ]);
+      // Saved in the background: the events are shown without waiting for
+      // the database. Writes run in order, so a later read sees this one.
+      final store = _store;
+      if (store != null) {
+        _saving = store
+            .replaceCachedEvents(source, start, end, [
+              for (final e in base)
+                (
+                  e.start.millisecondsSinceEpoch,
+                  e.end.millisecondsSinceEpoch,
+                  jsonEncode(_eventToJson(e)),
+                ),
+            ])
+            .catchError((Object e) => debugPrint('Event cache: $e'));
+      }
     } on CalendarException catch (e) {
       final store = _store;
       if (store == null) rethrow;
       if (!e.offline) warning = e.message;
-      base = [
-        for (final j in await store.cachedEvents(source, start, end))
-          _eventFromJson(jsonDecode(j) as Map<String, dynamic>),
-      ];
+      base = await _cached(store, start, end);
     }
     final ops = await _locked(() async => [...await _queue()]);
     return _overlay(base, ops, start, end);
+  }
+
+  /// The last cache write, so a read of saved events waits for it.
+  Future<void> _saving = Future.value();
+
+  Future<List<CalendarEvent>> _cached(
+      PlannerStore store, DateTime start, DateTime end) async {
+    await _saving;
+    return [
+      for (final j in await store.cachedEvents(source, start, end))
+        _eventFromJson(jsonDecode(j) as Map<String, dynamic>),
+    ];
+  }
+
+  /// The events saved on the device for [start, end), with the waiting
+  /// changes applied, without asking the server. Shown while [listEvents]
+  /// is still on its way.
+  Future<List<CalendarEvent>> savedEvents(DateTime start, DateTime end) async {
+    final store = _store;
+    if (store == null) return const [];
+    final ops = await _locked(() async => [...await _queue()]);
+    return _overlay(await _cached(store, start, end), ops, start, end);
   }
 
   /// [base] as it will look once the waiting changes are sent.

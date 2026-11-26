@@ -215,7 +215,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_onKey);
-    _loadEvents(requestAccess: true);
+    _loadEvents(requestAccess: true, saved: true);
     _turnCtl.addListener(_curlProgress);
     EffectsSettings.instance.addListener(_effectsChanged);
     SyncEngine.instance.applied.addListener(_synced);
@@ -348,17 +348,39 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
             ),
   };
 
-  Future<void> _loadEvents({bool requestAccess = false}) async {
+  /// Loads the events of the current range. With [saved], what the device
+  /// has kept from the online accounts is shown first, so a page opened or
+  /// slid in has its events at once instead of after the server answers.
+  /// (Not after a change was made here: the saved copy doesn't have it yet.)
+  Future<void> _loadEvents({
+    bool requestAccess = false,
+    bool saved = false,
+  }) async {
     if (!_supported) return;
     final id = ++_loadId;
     final (first, days) = _range;
+    final last = DateTime(first.year, first.month, first.day + days);
     try {
       final granted = await _calendar.ensureAccess(prompt: requestAccess);
+      if (granted && saved) {
+        final kept = await _calendar.savedEvents(first, last);
+        if (kept != null && mounted && id == _loadId) {
+          // Only days with nothing yet: what the server told us this
+          // session is newer than the copy kept on the device.
+          final grouped = {
+            for (final e in _groupByDay(first, days, kept).entries)
+              if (!_events.containsKey(e.key)) e.key: e.value,
+          };
+          if (granted != _hasAccess || grouped.isNotEmpty) {
+            setState(() {
+              _hasAccess = granted;
+              _events = {..._events, ...grouped};
+            });
+          }
+        }
+      }
       final events = granted
-          ? await _calendar.listEvents(
-              first,
-              DateTime(first.year, first.month, first.day + days),
-            )
+          ? await _calendar.listEvents(first, last)
           : const <CalendarEvent>[];
       if (!mounted || id != _loadId) return; // superseded by a newer load
       final problem = _calendar.lastError;
@@ -409,30 +431,63 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
           listEquals(a.attendees, b.attendees) &&
           mapEquals(a.extras.toJson(), b.extras.toJson());
 
+  /// The events of each day from [first] on, for [days] days: those
+  /// overlapping the day, plus zero-length ones at its very start; all-day
+  /// ones first, then by start.
+  ///
+  /// Each event goes straight to the days it covers (found by binary search
+  /// among the midnights), rather than every day sifting through every
+  /// event: a year view has over a thousand days.
   Map<String, List<CalendarEvent>> _groupByDay(
     DateTime first,
     int days,
     List<CalendarEvent> events,
   ) {
-    final result = <String, List<CalendarEvent>>{};
-    for (var i = 0; i < days; i++) {
-      final start = DateTime(first.year, first.month, first.day + i);
-      final end = DateTime(start.year, start.month, start.day + 1);
-      final day =
-          events
-              .where(
-                (e) =>
-                    e.start.isBefore(end) && e.end.isAfter(start) ||
-                    e.start == start && e.end == start,
-              )
-              .toList()
-            ..sort((a, b) {
-              if (a.isAllDay != b.isAllDay) return a.isAllDay ? -1 : 1;
-              return a.start.compareTo(b.start);
-            });
-      result[_key(start)] = day;
+    final midnights = [
+      for (var i = 0; i <= days; i++)
+        DateTime(first.year, first.month, first.day + i),
+    ];
+    final at = [for (final m in midnights) m.microsecondsSinceEpoch];
+    // The first midnight later than [t] (or, with [orEqual], not earlier).
+    int firstAfter(int t, {bool orEqual = false}) {
+      var lo = 0, hi = at.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        if (at[mid] > t || orEqual && at[mid] == t) {
+          hi = mid;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      return lo;
     }
-    return result;
+
+    final byDay = [for (var i = 0; i < days; i++) <CalendarEvent>[]];
+    for (final e in events) {
+      final s = e.start.microsecondsSinceEpoch;
+      final f = e.end.microsecondsSinceEpoch;
+      // Day i overlaps when it ends after the start (s < at[i + 1]) and
+      // begins before the end (at[i] < f).
+      final from = math.max(firstAfter(s) - 1, 0);
+      final to = math.min(firstAfter(f, orEqual: true), days);
+      for (var i = from; i < to; i++) {
+        byDay[i].add(e);
+      }
+      if (s == f) {
+        final i = firstAfter(s, orEqual: true);
+        if (i < days && e.start == midnights[i] && e.end == midnights[i]) {
+          byDay[i].add(e);
+        }
+      }
+    }
+    return {
+      for (var i = 0; i < days; i++)
+        _key(midnights[i]): byDay[i]
+          ..sort((a, b) {
+            if (a.isAllDay != b.isAllDay) return a.isAllDay ? -1 : 1;
+            return a.start.compareTo(b.start);
+          }),
+    };
   }
 
   /// Notes, keyed by date ('yyyy-mm-dd'), 'notes-' + the week's Monday date,
@@ -625,31 +680,29 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
 
   void _setWeek(DateTime monday) {
     setState(() {
-      // From week to week the days already loaded stay until the new ones
-      // come, so a week swiped in doesn't blink empty.
-      if (_mode != _ViewMode.week) _events = {};
+      // The days already loaded stay until the new ones come (they are kept
+      // by date, so they hold in any view): a page opened doesn't blink
+      // empty.
       _mode = _ViewMode.week;
       _monday = monday;
     });
-    _loadEvents();
+    _loadEvents(saved: true);
   }
 
   void _setMonth(DateTime month) {
     setState(() {
-      if (_mode != _ViewMode.month) _events = {};
       _mode = _ViewMode.month;
       _month = DateTime(month.year, month.month);
     });
-    _loadEvents();
+    _loadEvents(saved: true);
   }
 
   void _setYear(int year) {
     setState(() {
-      if (_mode != _ViewMode.year) _events = {};
       _mode = _ViewMode.year;
       _month = DateTime(year, _month.month);
     });
-    _loadEvents();
+    _loadEvents(saved: true);
   }
 
   /// Arrow keys: left / right turn the page, up / down zoom out / in.
@@ -966,7 +1019,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     if (_mode != _ViewMode.year && far + 2 > _reach) {
       // Well ahead, so a long drag loads (and redraws) only now and then.
       _reach = far + 5;
-      _loadEvents();
+      _loadEvents(saved: true);
     }
     _titleFade.value =
         (at == 0 && t < 0.002) || !EffectsSettings.instance.titleFade
@@ -3551,6 +3604,28 @@ class _PageSwiperState extends State<_PageSwiper>
 
   Widget _page(int n) => _pages[n] ??= widget.page(n);
 
+  /// The ids of the pages laid out in the last build.
+  var _built = <Object>{};
+
+  /// Pages out of view not laid out yet, waiting for the next frame.
+  final _waiting = <Object>{};
+
+  /// A page out of view that isn't there yet is first built in the frame
+  /// after: a new view, or the open page after a swipe, shows that much
+  /// sooner. It is hidden, so nothing looks different.
+  void _buildLater(Object id) {
+    if (_waiting.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          _built.addAll(_waiting);
+          _waiting.clear();
+        });
+      });
+    }
+    _waiting.add(id);
+  }
+
   void _start(DragStartDetails d) {
     // Catch the pages where they are, even mid-slide.
     _shift.stop();
@@ -3663,27 +3738,39 @@ class _PageSwiperState extends State<_PageSwiper>
                 final lo = p.floor();
                 final hi = (p - lo) * _span > 0.5 ? lo + 1 : lo;
                 _pages.removeWhere((n, _) => n < lo - 2 || n > hi + 2);
+                final built = <Object>{};
                 // Keyed by page, so the page swiped in carries on as the open
                 // one, just as it was drawn.
-                Widget at(int n) => Transform.translate(
-                  key: ValueKey(widget.idAt(n)),
-                  offset: Offset(x + n * _span, 0),
-                  child: Offstage(
-                    offstage: n < lo || n > hi,
-                    // Only the open page takes taps and keyboard focus.
-                    child: IgnorePointer(
-                      ignoring: n != 0,
-                      child: ExcludeFocus(
-                        excluding: n != 0,
-                        child: RepaintBoundary(child: _page(n)),
+                Widget? at(int n) {
+                  final id = widget.idAt(n);
+                  final hidden = n < lo || n > hi;
+                  if (hidden && !_built.contains(id)) {
+                    _buildLater(id);
+                    return null;
+                  }
+                  built.add(id);
+                  return Transform.translate(
+                    key: ValueKey(id),
+                    offset: Offset(x + n * _span, 0),
+                    child: Offstage(
+                      offstage: n < lo || n > hi,
+                      // Only the open page takes taps and keyboard focus.
+                      child: IgnorePointer(
+                        ignoring: n != 0,
+                        child: ExcludeFocus(
+                          excluding: n != 0,
+                          child: RepaintBoundary(child: _page(n)),
+                        ),
                       ),
                     ),
-                  ),
-                );
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [for (var n = lo - 1; n <= hi + 1; n++) at(n)],
-                );
+                  );
+                }
+
+                final children = [
+                  for (var n = lo - 1; n <= hi + 1; n++) ?at(n),
+                ];
+                _built = built;
+                return Stack(fit: StackFit.expand, children: children);
               },
             ),
           ),

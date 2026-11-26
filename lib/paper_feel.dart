@@ -7,8 +7,29 @@ class _GrainPainter extends CustomPainter {
 
   final bool dark;
 
+  /// The drawn grain, per page size and brightness: worked out once and
+  /// replayed for every page of that size, instead of placing thousands of
+  /// dots and fibres again for each page built.
+  static final _drawn = <(Size, bool), ui.Picture>{};
+
   @override
   void paint(Canvas canvas, Size size) {
+    final key = (size, dark);
+    var picture = _drawn[key];
+    if (picture == null) {
+      // A few sizes at most (pages, phone and tablet, while resizing).
+      if (_drawn.length >= 6) {
+        final oldest = _drawn.keys.first;
+        _drawn.remove(oldest)!.dispose();
+      }
+      final recorder = ui.PictureRecorder();
+      _draw(Canvas(recorder), size);
+      picture = _drawn[key] = recorder.endRecording();
+    }
+    canvas.drawPicture(picture);
+  }
+
+  void _draw(Canvas canvas, Size size) {
     final colour = dark ? const Color(0xFFFFFFFF) : const Color(0xFF6B5A40);
     final k = dark ? 0.5 : 1.0;
     var seed = 12345;
