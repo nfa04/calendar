@@ -490,6 +490,22 @@ class _AccountsSectionState extends State<_AccountsSection> {
     widget.onChanged();
   }
 
+  Future<void> _signInAgain(CalendarAccount account) async {
+    String? problem;
+    try {
+      await account.google!.signIn();
+    } on CalendarException catch (e) {
+      problem = e.message;
+    } catch (e) {
+      problem = tr('Google sign-in failed: {error}', {'error': '$e'});
+    }
+    if (!mounted) return;
+    if (problem != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(problem)));
+    }
+    _changed();
+  }
+
   Future<void> _remove(CalendarAccount account) async {
     await AccountSetup.remove(account);
     _changed();
@@ -508,16 +524,24 @@ class _AccountsSectionState extends State<_AccountsSection> {
               style: const TextStyle(
                   fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
         ),
-        for (final a in _accounts.set)
+        for (final a in _accounts.slots)
+          if (a.isSet || (a.google?.needsSignIn ?? false))
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
             leading: Icon(a.dav != null
                 ? Icons.cloud_sync_outlined
                 : Icons.event_outlined),
             title: Text(a.label),
-            subtitle: Text(a.google?.lastError ?? a.detail),
-            isThreeLine: a.google?.lastError != null,
-            onTap: a.dav != null ? () => _addCalDav(a) : null,
+            subtitle: Text(a.google?.needsSignIn ?? false
+                ? tr('Signed out. Tap to sign in again.')
+                : a.google?.lastError ?? a.detail),
+            isThreeLine: a.google?.lastError != null &&
+                !(a.google?.needsSignIn ?? false),
+            onTap: a.dav != null
+                ? () => _addCalDav(a)
+                : (a.google?.needsSignIn ?? false)
+                    ? () => _signInAgain(a)
+                    : null,
             trailing: IconButton(
                 tooltip: a.dav != null ? tr('Remove account') : tr('Sign out'),
                 icon: const Icon(Icons.close),
@@ -527,7 +551,9 @@ class _AccountsSectionState extends State<_AccountsSection> {
           contentPadding: const EdgeInsets.symmetric(horizontal: 24),
           leading: const Icon(Icons.add),
           title: Text(tr('Add a calendar account')),
-          subtitle: Text(tr('iCloud, Fastmail, Nextcloud and others')),
+          subtitle: Text(kIsWeb
+              ? tr('Most servers can\'t be reached from a browser; use the app instead.')
+              : tr('iCloud, Fastmail, Nextcloud and others')),
           onTap: () => _addCalDav(),
         ),
         // Hidden in builds without a Google client id.
@@ -797,8 +823,9 @@ class _ContactAccountsSectionState extends State<_ContactAccountsSection> {
   Future<void> _load() async {
     if (!contactsSupported) return;
     try {
+      // Only looks: Settings must not pop up a permission question.
       final status = await contacts.FlutterContacts.permissions
-          .request(contacts.PermissionType.read);
+          .check(contacts.PermissionType.read);
       if (status != contacts.PermissionStatus.granted &&
           status != contacts.PermissionStatus.limited) {
         return;

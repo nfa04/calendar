@@ -118,6 +118,11 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   /// In the browser there is no refresh token: the access token lasts an hour
   /// and signing in again is the only way to renew it.
   bool get signedIn => kIsWeb ? _webTokenValid : _refreshToken != null;
+
+  /// In the browser: the account is known but its hour is up, so it must
+  /// sign in again (which takes a tap: browsers block popups otherwise).
+  bool get needsSignIn => kIsWeb && _email != null && !signedIn;
+
   bool get _webTokenValid =>
       _accessToken != null && (_expires?.isAfter(DateTime.now()) ?? false);
   String? get email => _email;
@@ -469,7 +474,16 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   @override
   Future<bool> hasAccess() async => signedIn;
   @override
-  Future<bool> requestAccess() async => signedIn;
+  Future<bool> requestAccess() async {
+    if (needsSignIn) {
+      try {
+        await signIn();
+      } catch (e) {
+        lastError = e is CalendarException ? e.message : '$e';
+      }
+    }
+    return signedIn;
+  }
 
   @override
   bool get canCreateCalendars => signedIn;
@@ -844,7 +858,10 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       {Map<String, String>? query, Map<String, Object?>? body}) async {
     final r = await api(method, path, query: query, body: body);
     if (r.status >= 200 && r.status < 300) return r.json;
-    throw CalendarException(r.error);
+    // Rate limited or Google having trouble: try again later, don't give up
+    // on the change.
+    throw CalendarException(r.error,
+        offline: r.status == 429 || r.status == 408 || r.status >= 500);
   }
 
   /// One API call; any HTTP status comes back as a result (only network and
@@ -865,7 +882,8 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       }
       final http.Response res;
       try {
-        res = await http.Response.fromStream(await _client.send(req));
+        res = await http.Response.fromStream(
+            await _client.send(req).timeout(const Duration(seconds: 30)));
       } catch (e) {
         throw CalendarException('Could not reach Google Calendar ($e)', offline: true);
       }
@@ -875,7 +893,14 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       }
       var json = const <String, dynamic>{};
       if (res.statusCode >= 200 && res.statusCode < 300 && res.body.isNotEmpty) {
-        json = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        try {
+          json = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+        } on FormatException {
+          // Not Google's answer: a Wi-Fi login page, say. Not a refusal.
+          throw const CalendarException(
+              'Could not reach Google Calendar (unexpected answer)',
+              offline: true);
+        }
       }
       return (status: res.statusCode, json: json, error: _error(res));
     }

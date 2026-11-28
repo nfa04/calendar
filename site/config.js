@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 window.SITE = {
   // TODO: her name
-  name: "Mashaaaa",
+  name: "Mashaaa",
 
   // TODO: the birthday, as YYYY-MM-DD. The countdown ends at midnight, in
   // the time zone of whoever has the page open (so it opens at 00:00 where
@@ -12,13 +12,15 @@ window.SITE = {
 
   // TODO: your message. One string per paragraph, plain text.
   message: [
-    "Liebi Masha.",
-    "2153 ",
+    "Liebi Masha",
+    "Ganz viel Spass mit de Kalenderapp! Ich hoff ich ha dini Vorstellig vo \"cute\" troffe. Wenn du no irgendwelchi Wünsch für Änderige hesch, gib eif Bscheid!",
+    "Jetzt aber erstmol en ganz en schöne Geburtstag und los dich ordentlich fiire, das hesch dir verdient! Du bisch super und ich schätz dich und unseri Fründschaft wirklich megaa!",
+    "Gniess din Tag, alles gueti und han dich lieb!"
   ],
-  signature: "Noel",
+  signature: "Din Noel",
 
   // Where the web build lives (the workflow puts it under /live/).
-  liveUrl: "live/",
+  liveUrl: "calendar/",
 
   // GitHub repository with the releases (for the install page downloads).
   repo: "nfa04/calendar",

@@ -31,9 +31,9 @@ class EffectsSettings extends ChangeNotifier {
   EffectsSettings._();
   static final EffectsSettings instance = EffectsSettings._();
 
-  bool _pageTurn = true, _texture = true, _slide = false;
+  bool _pageTurn = true, _texture = false, _slide = false;
   bool _sounds = false, _haptics = true, _writing = false;
-  bool _todayOutline = false, _edges = true, _titleFade = true;
+  bool _todayOutline = false, _edges = false, _titleFade = true;
   bool _monthGrid = false;
   PaperTone _tone = PaperTone.white;
   ThemeStyle _themeStyle = ThemeStyle.strip;
@@ -91,8 +91,8 @@ class EffectsSettings extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     _pageTurn = p.getBool('effect_page_turn') ?? true;
     _slide = p.getBool('effect_page_slide') ?? false;
-    _texture = p.getBool('effect_texture') ?? true;
-    _edges = p.getBool('effect_page_edges') ?? true;
+    _texture = p.getBool('effect_texture') ?? false;
+    _edges = p.getBool('effect_page_edges') ?? false;
     _titleFade = p.getBool('effect_title_fade') ?? true;
     _sounds = p.getBool('effect_sounds') ?? false;
     _haptics = p.getBool('effect_haptics') ?? true;

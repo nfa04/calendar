@@ -442,6 +442,9 @@ const deStrings = <String, String>{
   'Open link': 'Link öffnen',
   "Couldn't open the link.": 'Der Link liess sich nicht öffnen.',
   'Google access has expired. Sign in again in Settings.': 'Der Google-Zugriff ist abgelaufen. Melde dich in den Einstellungen erneut an.',
+  'You were signed out of Google.': 'Du wurdest von Google abgemeldet.',
+  'Sign in': 'Anmelden',
+  'Signed out. Tap to sign in again.': 'Abgemeldet. Tippe, um dich erneut anzumelden.',
   'Add calendar': 'Kalender hinzufügen',
   'A new, empty calendar in an account of your choice': 'Ein neuer, leerer Kalender in einem Konto deiner Wahl',
   'Name': 'Name',
@@ -475,4 +478,17 @@ const deStrings = <String, String>{
   'Not now': 'Jetzt nicht',
   'You can connect a calendar at any time in Settings.':
       'Du kannst jederzeit in den Einstellungen einen Kalender verbinden.',
+  "Most servers can't be reached from a browser; use the app instead.":
+      'Die meisten Server sind aus einem Browser nicht erreichbar; nutze stattdessen die App.',
+  'Could not sync {n} item(s): {first}': '{n} Element(e) konnten nicht synchronisiert werden: {first}',
+  'First, put it on your home screen': 'Zuerst auf den Home-Bildschirm',
+  'Opened from the home screen it is a real app, and your notes stay safe. In a browser tab they can be lost.':
+      'Vom Home-Bildschirm geöffnet ist es eine richtige App, und deine Notizen sind sicher. In einem Browser-Tab können sie verloren gehen.',
+  'Tap the Share button, the square with an arrow, in Safari.':
+      'Tippe in Safari auf „Teilen“, das Quadrat mit dem Pfeil.',
+  'Scroll down and tap “Add to Home Screen”.':
+      'Scrolle nach unten und tippe auf „Zum Home-Bildschirm“.',
+  'Tap “Add”, then open the app from its icon.':
+      'Tippe auf „Hinzufügen“ und öffne die App über ihr Symbol.',
+  'Continue in the browser anyway': 'Trotzdem im Browser weitermachen',
 };

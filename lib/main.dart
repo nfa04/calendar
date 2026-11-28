@@ -9,6 +9,7 @@ import 'calendar/offline_calendar.dart';
 import 'effects_settings.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
+import 'install_hint.dart';
 import 'notes_book.dart';
 import 'onboarding.dart';
 import 'page_themes.dart';
@@ -95,9 +96,11 @@ class CalendarApp extends StatelessWidget {
               // A tap beside a selected photo lets go of it.
               child: PhotoDeselect(child: child!));
         },
-        home: OnboardingGate(
-          show: welcome,
-          child: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
+        home: InstallHintGate(
+          child: OnboardingGate(
+            show: welcome,
+            child: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
+          ),
         ),
       ),
     );
@@ -117,7 +120,7 @@ class CalendarApp extends StatelessWidget {
         elevation: 0,
         scrolledUnderElevation: 0,
       ),
-      fontFamily: FontSettings.instance.selectedFamily,
+      fontFamily: FontSettings.instance.themeFamily,
       useMaterial3: true,
     );
   }

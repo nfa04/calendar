@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -430,12 +431,15 @@ class _ConnectSlideState extends State<_ConnectSlide> {
                     busy: _busy,
                     onTap: _deviceOn || _busy ? null : _device,
                   ),
-                _Choice(
-                  icon: Icons.cloud_sync_outlined,
-                  title: tr('Add a calendar account'),
-                  subtitle: tr('iCloud, Fastmail, Nextcloud and others'),
-                  onTap: _caldav,
-                ),
+                // Browsers don't let a page talk to most calendar servers
+                // (iCloud, Fastmail), so the web build offers Google only.
+                if (!kIsWeb)
+                  _Choice(
+                    icon: Icons.cloud_sync_outlined,
+                    title: tr('Add a calendar account'),
+                    subtitle: tr('iCloud, Fastmail, Nextcloud and others'),
+                    onTap: _caldav,
+                  ),
                 if (_googleSupported)
                   _Choice(
                     icon: Icons.event_outlined,

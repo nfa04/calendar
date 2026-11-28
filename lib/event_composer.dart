@@ -1318,8 +1318,22 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(tr('All day')),
                 value: _allDay,
-                onChanged:
-                    _timeLocked ? null : (v) => setState(() => _allDay = v),
+                onChanged: _timeLocked
+                    ? null
+                    : (v) => setState(() {
+                          if (_allDay && !v) {
+                            // Off: a timed event, not one from 00:00 to 00:00.
+                            final h = _start.hour == 0 && _start.minute == 0
+                                ? 9
+                                : _start.hour;
+                            _start = DateTime(_start.year, _start.month,
+                                _start.day, h, _start.minute);
+                            _end = DateTime(_end.year, _end.month, _end.day, h,
+                                    _start.minute)
+                                .add(const Duration(hours: 1));
+                          }
+                          _allDay = v;
+                        }),
               ),
               _row(tr('Starts'), _start, true),
               _row(tr('Ends'), _end, false),

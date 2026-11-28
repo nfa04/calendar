@@ -14,6 +14,7 @@ import 'package:flutter_contacts/flutter_contacts.dart' as contacts;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'calendar/accounts.dart';
 import 'calendar/calendar_service.dart';
 import 'calendar/offline_calendar.dart';
 import 'l10n.dart';
@@ -196,6 +197,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   bool _hasAccess = false;
   Map<String, List<CalendarEvent>> _events = {};
   int _loadId = 0;
+  String? _lastReported;
+  bool _askedToSignIn = false;
 
   late final AnimationController _turnCtl = AnimationController(
     vsync: this,
@@ -213,7 +216,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_onKey);
-    _loadEvents(requestAccess: true, saved: true);
+    // No permission prompt here: the welcome asks when the device calendar
+    // is chosen, and "Connect calendar" is always in the header.
+    _loadEvents(saved: true);
     _turnCtl.addListener(_curlProgress);
     EffectsSettings.instance.addListener(_effectsChanged);
     SyncEngine.instance.applied.addListener(_synced);
@@ -382,7 +387,29 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
           : const <CalendarEvent>[];
       if (!mounted || id != _loadId) return; // superseded by a newer load
       final problem = _calendar.lastError;
-      if (problem != null) {
+      // Signed out of Google in the browser: ask to sign in again. The popup
+      // needs a tap, so the message carries the button.
+      final signedOut = CalendarAccounts.instance.slots
+          .any((a) => a.google?.needsSignIn ?? false);
+      if (!signedOut) {
+        _askedToSignIn = false;
+      } else if (!_askedToSignIn && !requestAccess) {
+        _askedToSignIn = true;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(tr('You were signed out of Google.')),
+            duration: const Duration(seconds: 30),
+            action: SnackBarAction(
+              label: tr('Sign in'),
+              onPressed: () => _loadEvents(requestAccess: true),
+            ),
+          ),
+        );
+      }
+      // Once per problem, not on every swipe while it lasts.
+      if (problem == null) _lastReported = null;
+      if (problem != null && problem != _lastReported) {
+        _lastReported = problem;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(tr('Calendar problem: {error}', {'error': problem})),
@@ -3297,19 +3324,42 @@ class _DayRow extends StatelessWidget {
   }
 }
 
-class _MonthNotes extends StatelessWidget {
+class _MonthNotes extends StatefulWidget {
   const _MonthNotes({required this.storageKey, required this.notes});
 
   final String storageKey;
   final Notes notes;
 
   @override
+  State<_MonthNotes> createState() => _MonthNotesState();
+}
+
+/// Owns the controller, so the cursor survives rebuilds (the keyboard
+/// coming up on a tablet rebuilds the page).
+class _MonthNotesState extends State<_MonthNotes> {
+  late final _controller =
+      TextEditingController(text: widget.notes[widget.storageKey]);
+  final _focus = FocusNode();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    // A note that arrived from sync, but never under the cursor.
+    final stored = widget.notes[widget.storageKey] ?? '';
+    if (!_focus.hasFocus && _controller.text != stored) {
+      _controller.text = stored;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsets.only(top: 4, bottom: 2),
+          padding: const EdgeInsets.only(top: 4, bottom: 2),
           child: Text(
             tr('NOTES'),
             style: TextStyle(
@@ -3323,9 +3373,10 @@ class _MonthNotes extends StatelessWidget {
           child: CustomPaint(
             painter: const _RulesPainter(_lineHeight),
             child: TextField(
-              key: ValueKey(storageKey),
-              controller: TextEditingController(text: notes[storageKey]),
-              onChanged: (v) => notes[storageKey] = v,
+              key: ValueKey(widget.storageKey),
+              controller: _controller,
+              focusNode: _focus,
+              onChanged: (v) => widget.notes[widget.storageKey] = v,
               maxLines: null,
               expands: true,
               cursorColor: _accentColor,

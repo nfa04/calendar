@@ -173,6 +173,11 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
         r = await _send(c, 'REPORT', Uri.parse(href),
             depth: '1', body: body(false));
       }
+      // A failing server must not look like an empty calendar: that would
+      // replace the saved copy with nothing.
+      if (r.statusCode >= 500 || {401, 403, 429}.contains(r.statusCode)) {
+        _check(r, 'read the calendar');
+      }
       if (r.statusCode != 207) return const [];
       final out = <CalendarEvent>[];
       for (final resp in _responses(r.body)) {
@@ -591,7 +596,10 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
       throw CalendarException(
           tr('Not allowed to {what} ({code}). Is the calendar read-only?', {'what': tr(what), 'code': r.statusCode}));
     }
-    throw CalendarException(tr('Could not {what} (server said {code}).', {'what': tr(what), 'code': r.statusCode}));
+    // Overloaded or down: worth trying again later, not a refusal.
+    throw CalendarException(
+        tr('Could not {what} (server said {code}).', {'what': tr(what), 'code': r.statusCode}),
+        offline: r.statusCode == 429 || r.statusCode >= 500);
   }
 
   List<XmlElement> _responses(String body) {

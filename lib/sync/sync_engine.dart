@@ -144,7 +144,8 @@ class SyncEngine extends ChangeNotifier {
       final failed = await _pull(b, remote);
       failed.addAll(await _push(b, remote));
       if (failed.isNotEmpty) {
-        _error = 'Could not sync ${failed.length} item(s): ${failed.first}';
+        _error = tr('Could not sync {n} item(s): {first}',
+            {'n': failed.length, 'first': failed.first});
       } else {
         ok = true;
       }
@@ -240,12 +241,13 @@ class SyncEngine extends ChangeNotifier {
                     // newer and still has to go up.
                     : now!.copyWith(remoteVersion: version));
           } else {
-            // Ours is newer (it uploads below) or identical.
+            // Identical, or ours is newer and the server's copy is stale: then
+            // it has to go up, even if nothing was edited since the last sync.
             await _setMeta(
                 item.id,
                 local.copyWith(
                     remoteVersion: version,
-                    dirty: item.updatedAt == local.updatedAt ? false : null));
+                    dirty: item.updatedAt != local.updatedAt));
           }
         } catch (_) {
           failed.add(item.id);

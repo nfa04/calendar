@@ -48,6 +48,18 @@ class FontSettings extends ChangeNotifier {
   List<ImportedFont> _imported = const [];
 
   String? get selectedFamily => _selected;
+
+  /// The family to give the theme: the built-in names mean something only on
+  /// some systems, so "Serif" is the bundled Noto Serif and "Monospace" is
+  /// Courier where the system has no font of that name (iOS, macOS).
+  String? get themeFamily => switch (_selected) {
+        'serif' => 'NotoSerif',
+        'monospace' => switch (defaultTargetPlatform) {
+            TargetPlatform.iOS || TargetPlatform.macOS => 'Courier',
+            _ => 'monospace',
+          },
+        final f => f,
+      };
   List<ImportedFont> get imported => _imported;
 
   Future<Directory> _dir() async {

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -305,6 +306,37 @@ class PhotoBook extends ChangeNotifier {
   );
 }
 
+/// [shrink] for the web: the browser decodes and scales the picture (fast,
+/// off the Dart thread); only the small result is encoded as JPEG here.
+Future<(Uint8List, double)?> shrinkInBrowser(Uint8List raw) async {
+  try {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(raw);
+    final desc = await ui.ImageDescriptor.encoded(buffer);
+    final w = desc.width, h = desc.height;
+    final longest = math.max(w, h);
+    final scale = longest > PhotoBook.maxEdge ? PhotoBook.maxEdge / longest : 1.0;
+    final codec = await desc.instantiateCodec(
+        targetWidth: (w * scale).round(), targetHeight: (h * scale).round());
+    final image = (await codec.getNextFrame()).image;
+    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final (iw, ih) = (image.width, image.height);
+    image.dispose();
+    codec.dispose();
+    desc.dispose();
+    buffer.dispose();
+    if (data == null) return null;
+    final img = im.Image.fromBytes(
+        width: iw,
+        height: ih,
+        bytes: data.buffer,
+        numChannels: 4,
+        order: im.ChannelOrder.rgba);
+    return (Uint8List.fromList(im.encodeJpg(img, quality: 80)), iw / ih);
+  } catch (_) {
+    return shrink(raw); // a format the browser can't read: the slow way
+  }
+}
+
 /// Lets the user choose a picture and returns it shrunk (JPEG and aspect),
 /// or null if none was chosen. Shows a message if it can't be read.
 Future<(Uint8List, double)?> pickPicture(BuildContext context) async {
@@ -320,7 +352,9 @@ Future<(Uint8List, double)?> pickPicture(BuildContext context) async {
     );
     if (picked.isEmpty) return null;
     final raw = await picked.first.readAsBytes();
-    final small = await compute(shrink, raw);
+    // A browser has no second thread for compute(): the page would freeze
+    // while a big photo is decoded in Dart, so it decodes it itself.
+    final small = kIsWeb ? await shrinkInBrowser(raw) : await compute(shrink, raw);
     if (small == null) throw 'not an image';
     return small;
   } catch (e) {

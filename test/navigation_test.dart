@@ -141,4 +141,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Today'), findsNothing);
   });
+
+  testWidgets('Month notes keep their cursor when the page rebuilds',
+      (tester) async {
+    await _start(tester);
+    // A tablet, where the month's notes are on the right-hand page.
+    tester.view.devicePixelRatio = 2.0;
+    tester.view.physicalSize = const Size(2360, 1640);
+    await tester.pumpAndSettle();
+    await _key(tester, LogicalKeyboardKey.arrowUp); // to the month
+    final field = find.descendant(
+        of: find.ancestor(of: find.text('NOTES'), matching: find.byType(Column)).first,
+        matching: find.byType(TextField));
+    await tester.tap(field);
+    await tester.pump();
+    await tester.enterText(field, 'Buy flowers');
+    await tester.pump();
+    final before = tester.widget<TextField>(field).controller!;
+    // The keyboard coming up rebuilds the page.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 400 * 2.0);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pump(const Duration(milliseconds: 300));
+    final after = tester.widget<TextField>(field).controller!;
+    expect(identical(before, after), isTrue);
+    expect(after.selection.isValid, isTrue);
+    await tester.pump(const Duration(seconds: 1)); // the note's save timer
+  });
 }
