@@ -32,10 +32,16 @@ class Onboarding {
 
 /// Shows the welcome first when [show], then [child] once it is done.
 class OnboardingGate extends StatefulWidget {
-  const OnboardingGate({super.key, required this.show, required this.child});
+  const OnboardingGate(
+      {super.key, required this.show, required this.child, this.problem});
 
   final bool show;
   final Widget child;
+
+  /// What went wrong connecting a calendar before the app loaded again (a
+  /// Google sign-in in the browser): the welcome opens where that was tried,
+  /// saying so.
+  final String? problem;
 
   @override
   State<OnboardingGate> createState() => _OnboardingGateState();
@@ -51,6 +57,7 @@ class _OnboardingGateState extends State<OnboardingGate> {
       child: _show
           ? OnboardingScreen(
               key: const ValueKey('onboarding'),
+              problem: widget.problem,
               onDone: () {
                 Onboarding.finish();
                 setState(() => _show = false);
@@ -64,9 +71,12 @@ const _pink = Color(0xFFF8C8D4);
 const _blue = Color(0xFFC6E2F7);
 
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key, required this.onDone});
+  const OnboardingScreen({super.key, required this.onDone, this.problem});
 
   final VoidCallback onDone;
+
+  /// Shown on the last page, which the welcome then opens on.
+  final String? problem;
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -74,8 +84,8 @@ class OnboardingScreen extends StatefulWidget {
 
 class _OnboardingScreenState extends State<OnboardingScreen> {
   static const _pages = 3;
-  final _controller = PageController();
-  int _page = 0;
+  late int _page = widget.problem == null ? 0 : _pages - 1;
+  late final _controller = PageController(initialPage: _page);
 
   @override
   void dispose() {
@@ -116,10 +126,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     children: [
                       _Slide(
                         art: const _NotebookArt(),
-                        title: tr('Your calendar, written by hand'),
-                        text: tr('A notebook for your days: plan on paper-like '
-                            'pages, write and draw with a pen, and keep photos '
-                            'beside your plans.'),
+                        title: tr('Your calendar, your way'),
+                        text: tr('Keep your events, notes and photos together. '
+                            'Type, write or draw. It\'s up to you.'),
                       ),
                       _Slide(
                         art: const _PagesArt(),
@@ -128,7 +137,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             'zoom out from the week to the month and the '
                             'year, and back in.'),
                       ),
-                      _ConnectSlide(onDone: widget.onDone),
+                      _ConnectSlide(
+                          onDone: widget.onDone, problem: widget.problem),
                     ],
                   ),
                 ),
@@ -336,9 +346,10 @@ class _PagesArt extends StatelessWidget {
 
 /// The last page: where the events come from.
 class _ConnectSlide extends StatefulWidget {
-  const _ConnectSlide({required this.onDone});
+  const _ConnectSlide({required this.onDone, this.problem});
 
   final VoidCallback onDone;
+  final String? problem;
 
   @override
   State<_ConnectSlide> createState() => _ConnectSlideState();
@@ -351,7 +362,7 @@ class _ConnectSlideState extends State<_ConnectSlide> {
   bool _deviceOn = false;
   bool _busy = false;
   CalendarAccount? _signingIn;
-  String? _problem;
+  late String? _problem = widget.problem;
 
   bool get _connected => _deviceOn || _accounts.set.isNotEmpty;
 

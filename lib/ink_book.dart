@@ -48,6 +48,9 @@ class InkSettings extends ChangeNotifier {
   /// Whether a pen has ever touched the screen here. Until one has (a phone,
   /// say), fingers are all there is to write with, so they draw.
   bool _stylusSeen = false;
+
+  /// Whether [_watchForPen] is listening.
+  bool _watching = false;
   bool _lassoing = false;
   int _color = 0;
   InkTool _tool = InkTool.pen;
@@ -89,7 +92,9 @@ class InkSettings extends ChangeNotifier {
     _visible = p.getBool('ink_visible') ?? true;
     _finger = p.getBool('ink_finger');
     _stylusSeen = p.getBool('ink_stylus_seen') ?? false;
-    if (!_stylusSeen) {
+    // Loaded again (the tests do): it is already watching.
+    if (!_stylusSeen && !_watching) {
+      _watching = true;
       GestureBinding.instance.pointerRouter.addGlobalRoute(_watchForPen);
     }
     _color = (p.getInt('ink_color') ?? 0);
@@ -105,6 +110,7 @@ class InkSettings extends ChangeNotifier {
       return;
     }
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_watchForPen);
+    _watching = false;
     _stylusSeen = true;
     notifyListeners();
     _save();

@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'account_setup.dart';
 import 'calendar/accounts.dart';
+import 'calendar/google_calendar_provider.dart';
 import 'calendar/offline_calendar.dart';
 import 'effects_settings.dart';
 import 'font_settings.dart';
@@ -47,12 +50,37 @@ Future<void> main(List<String> args) async {
   // The notebook lives in the first account that is set up.
   SyncEngine.instance.backend = AutoSyncBackend.of(
       () => [for (final a in CalendarAccounts.instance.slots) a.sync]);
+  String? signInProblem;
+  if (kIsWeb) {
+    // Google sign-in leaves the page: save the last few keystrokes and
+    // strokes first. And finish one Google has just sent us back from
+    // (before the welcome check: an account added counts as welcomed).
+    GoogleCalendarProvider.beforeWebSignIn = () async {
+      await notes.flush();
+      await InkBook.instance.flush();
+    };
+    signInProblem = await AccountSetup.finishGoogleWeb();
+  }
   final welcome = await Onboarding.needed();
   runApp(CalendarApp(
-      store: store, notes: notes, dayColors: dayColors, welcome: welcome));
+      store: store,
+      notes: notes,
+      dayColors: dayColors,
+      welcome: welcome,
+      // The welcome shows it on its own page; anywhere else, a message.
+      signInProblem: welcome ? signInProblem : null));
+  if (signInProblem != null && !welcome) {
+    final text = signInProblem;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _messenger.currentState
+        ?.showSnackBar(SnackBar(
+            content: Text(text), duration: const Duration(seconds: 10))));
+  }
   // Not awaited: the first schedule needs the calendars, which can be slow.
   unawaited(Reminders.instance.start());
 }
+
+/// For messages from before any screen is up (a failed Google sign-in).
+final _messenger = GlobalKey<ScaffoldMessengerState>();
 
 class CalendarApp extends StatelessWidget {
   const CalendarApp({
@@ -61,6 +89,7 @@ class CalendarApp extends StatelessWidget {
     required this.notes,
     required this.dayColors,
     this.welcome = false,
+    this.signInProblem,
   });
 
   final PlannerStore store;
@@ -70,12 +99,17 @@ class CalendarApp extends StatelessWidget {
   /// Whether this is the first launch, which starts with the welcome.
   final bool welcome;
 
+  /// A browser Google sign-in that failed just before this start, for the
+  /// welcome to show.
+  final String? signInProblem;
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: Listenable.merge(
           [FontSettings.instance, ThemeSettings.instance, EffectsSettings.instance]),
       builder: (context, _) => MaterialApp(
+        scaffoldMessengerKey: _messenger,
         onGenerateTitle: (_) => tr('Calendar'),
         supportedLocales: supportedLanguages,
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
@@ -99,6 +133,7 @@ class CalendarApp extends StatelessWidget {
         home: InstallHintGate(
           child: OnboardingGate(
             show: welcome,
+            problem: signInProblem,
             child: WeekPlannerScreen(store: store, notes: notes, dayColors: dayColors),
           ),
         ),

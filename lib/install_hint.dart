@@ -22,7 +22,8 @@ class InstallHintGate extends StatefulWidget {
 }
 
 class _InstallHintGateState extends State<InstallHintGate> {
-  late bool _show = widget._browserTab ?? isIosBrowserTab;
+  late bool _show =
+      widget._browserTab ?? (isIosBrowserTab && !installHintDismissed);
 
   @override
   Widget build(BuildContext context) {
@@ -53,22 +54,26 @@ class _InstallHintGateState extends State<InstallHintGate> {
                 children: [
                   Icon(Icons.ios_share, size: 48, color: scheme.primary),
                   const SizedBox(height: 20),
-                  Text(tr('First, put it on your home screen'),
+                  Text(tr('First, add this web app to your home screen'),
                       textAlign: TextAlign.center, style: t.headlineSmall),
                   const SizedBox(height: 12),
                   Text(
-                      tr('Opened from the home screen it is a real app, and your '
-                          'notes stay safe. In a browser tab they can be lost.'),
+                      tr('This is a web app, not an App Store app. Added to your home '
+                          'screen it opens full screen like an app, and your notes '
+                          'stay safe. In a browser tab they can be lost.'),
                       textAlign: TextAlign.center,
                       style: t.bodyLarge?.copyWith(
                           height: 1.4, color: scheme.onSurfaceVariant)),
                   const SizedBox(height: 20),
                   step(1, tr('Tap the Share button, the square with an arrow, in Safari.')),
                   step(2, tr('Scroll down and tap “Add to Home Screen”.')),
-                  step(3, tr('Tap “Add”, then open the app from its icon.')),
+                  step(3, tr('Tap “Add”, then open it from its icon.')),
                   const SizedBox(height: 20),
                   TextButton(
-                    onPressed: () => setState(() => _show = false),
+                    onPressed: () {
+                      dismissInstallHint();
+                      setState(() => _show = false);
+                    },
                     child: Text(tr('Continue in the browser anyway')),
                   ),
                 ],

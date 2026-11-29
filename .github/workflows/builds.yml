@@ -130,7 +130,8 @@ jobs:
             check GOOGLE_WEB_CLIENT_ID "$GOOGLE_WEB_CLIENT_ID"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       # --no-web-resources-cdn: CanvasKit and the fonts come from the build itself, not from gstatic.com
-      - run: flutter build web --release --no-web-resources-cdn --no-wasm-dry-run --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
+      # --wasm: faster, drawn on its own thread where the server isolates the page (web/.htaccess); browsers without WasmGC get the JS build in the same folder
+      - run: flutter build web --release --wasm --no-web-resources-cdn --dart-define=GOOGLE_WEB_CLIENT_ID=${{ vars.GOOGLE_WEB_CLIENT_ID }}
       - run: tar -czf calendar-masha-web.tar.gz -C build/web .
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'

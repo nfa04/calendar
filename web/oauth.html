@@ -1,6 +1,17 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Signed in</title>
+<title>Signing in…</title>
 <body style="font:18px system-ui;text-align:center;margin-top:20vh">
-Signed in. You can close this window.
+Signing in…
+<script>
+  // Google sends the browser here after sign-in, in the app's own tab. Keep
+  // its answer for the app (see lib/calendar/google_web_auth_web.dart, which
+  // takes it straight away) and go back to the app. replace(): the token
+  // stays out of the history, and the back button doesn't return to Google.
+  var answer = location.hash.slice(1) || location.search.slice(1);
+  try {
+    localStorage.setItem('google_signin_answer', answer);
+  } catch (e) {}
+  location.replace('./');
+</script>

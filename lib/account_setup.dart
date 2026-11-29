@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import 'calendar/accounts.dart';
 import 'calendar/caldav_provider.dart';
+import 'calendar/google_web_auth.dart';
 import 'calendar/models.dart';
 import 'l10n.dart';
 import 'sync/sync_engine.dart';
@@ -34,6 +37,46 @@ class AccountSetup {
     await accounts.keep(account);
     await notebookMayHaveChanged(before);
     return true;
+  }
+
+  /// In the browser: finishes the Google sign-in this tab left the app for,
+  /// if Google has just sent it back. What went wrong, if anything, to show.
+  /// Run at start-up, once the accounts and sync are loaded.
+  static Future<String?> finishGoogleWeb() async {
+    final back = takeWebAuthReturn();
+    if (back == null) return null;
+    final (pendingJson, answer) = back;
+    // Google's own word on how it went, for the browser console.
+    final error = Uri.splitQueryString(answer)['error'];
+    if (error != null) debugPrint('Google sign-in came back with: $error');
+    if (pendingJson == null) {
+      debugPrint('Google sign-in came back, but this tab lost what it left for');
+      return tr('Google sign-in could not be finished. Please try again.');
+    }
+    final accounts = CalendarAccounts.instance;
+    final before = accounts.notebook;
+    try {
+      final pending = jsonDecode(pendingJson) as Map<String, dynamic>;
+      final account = accounts.googleSlot(pending['account'] as String?);
+      final google = account.google!;
+      if (!await google.finishWebSignIn(answer, pending['state'] as String)) {
+        // Declined, or backed out of Google's warning about the app.
+        return tr('Google sign-in was cancelled.');
+      }
+      if (pending['adding'] == true) {
+        if (accounts.isDuplicate(account, email: google.email)) {
+          await google.signOut();
+          return tr('This account is already added.');
+        }
+        await accounts.keep(account);
+        await notebookMayHaveChanged(before);
+      }
+    } on CalendarException catch (e) {
+      return e.message;
+    } catch (e) {
+      return tr('Google sign-in failed: {error}', {'error': '$e'});
+    }
+    return null;
   }
 
   /// Signs in to Google in the browser and keeps the account. Null when it

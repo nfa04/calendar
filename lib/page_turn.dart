@@ -152,25 +152,32 @@ class _TurningBookState extends State<_TurningBook> {
         return Stack(
           clipBehavior: Clip.none,
           children: [
+            // The pages and the leaf each in a layer of their own: the leaf
+            // is drawn anew every frame, and without these the pages under
+            // it (text, rules, ink, photos) would be drawn again with it.
             Positioned.fill(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: Stack(children: [
-                  Positioned(left: 0, width: half, top: 0, bottom: 0, child: left),
-                  Positioned(left: half, width: half, top: 0, bottom: 0, child: right),
-                ]),
+              child: RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Stack(children: [
+                    Positioned(left: 0, width: half, top: 0, bottom: 0, child: left),
+                    Positioned(left: half, width: half, top: 0, bottom: 0, child: right),
+                  ]),
+                ),
               ),
             ),
             if (_captured && _front != null && _back != null)
               Positioned.fill(
                 child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: _CurlPainter(
-                      animation: widget.animation,
-                      front: _front!,
-                      back: _back!,
-                      forward: _forward,
-                      ratio: MediaQuery.devicePixelRatioOf(context),
+                  child: RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _CurlPainter(
+                        animation: widget.animation,
+                        front: _front!,
+                        back: _back!,
+                        forward: _forward,
+                        ratio: MediaQuery.devicePixelRatioOf(context),
+                      ),
                     ),
                   ),
                 ),

@@ -158,6 +158,17 @@ class CalendarAccounts extends ChangeNotifier {
         : CalendarAccount.google(newGoogle?.call(id) ?? GoogleCalendarProvider(accountId: id));
   }
 
+  /// The Google slot whose account id is [id] (null: the first one), or a
+  /// new one with that id, not kept yet. For a browser sign-in finished
+  /// after the page loaded again, when the slot made before is gone.
+  CalendarAccount googleSlot(String? id) {
+    for (final a in _all) {
+      if (a.kind == AccountKind.google && a.accountId == id) return a;
+    }
+    return CalendarAccount.google(
+        newGoogle?.call(id!) ?? GoogleCalendarProvider(accountId: id));
+  }
+
   /// Adds a freshly set up [account] (nothing to do for a first slot).
   Future<void> keep(CalendarAccount account) async {
     if (!_all.contains(account)) {

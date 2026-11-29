@@ -344,6 +344,9 @@ const deStrings = <String, String>{
   'Too many redirects.': 'Zu viele Weiterleitungen.',
   'Google access has expired ({error}). Sign in again in Settings.': 'Der Google-Zugriff ist abgelaufen ({error}). Melde dich in den Einstellungen erneut an.',
   'Google sign-in failed: {error}': 'Google-Anmeldung fehlgeschlagen: {error}',
+  'Google sign-in could not be finished. Please try again.':
+      'Die Google-Anmeldung konnte nicht abgeschlossen werden. Bitte versuch es nochmal.',
+  'Google sign-in was cancelled.': 'Die Google-Anmeldung wurde abgebrochen.',
   'Could not open the browser.': 'Der Browser konnte nicht geöffnet werden.',
   'Google sign-in is not set up in this build (client id missing).': 'Die Google-Anmeldung ist in dieser Version nicht eingerichtet (Client-ID fehlt).',
   'Google sign-in failed (state mismatch).':
@@ -460,9 +463,9 @@ const deStrings = <String, String>{
   'This account is already added.': 'Dieses Konto ist bereits hinzugefügt.',
   'The account of this calendar was removed.': 'Das Konto dieses Kalenders wurde entfernt.',
   'Skip': 'Überspringen',
-  'Your calendar, written by hand': 'Dein Kalender, von Hand geschrieben',
-  'A notebook for your days: plan on paper-like pages, write and draw with a pen, and keep photos beside your plans.':
-      'Ein Notizbuch für deine Tage: plane auf papierähnlichen Seiten, schreibe und zeichne mit dem Stift und lege Fotos neben deine Pläne.',
+  'Your calendar, your way': 'Dein Kalender, auf deine Art',
+  'Keep your events, notes and photos together. Type, write or draw. It\'s up to you.':
+      'Halte Termine, Notizen und Fotos beisammen. Tippe, schreibe oder zeichne. Du entscheidest.',
   'Turn the pages': 'Blätter um',
   'Swipe sideways to turn the page. Pinch to zoom out from the week to the month and the year, and back in.':
       'Wische zur Seite, um umzublättern. Zieh zwei Finger zusammen, um von der Woche zum Monat und zum Jahr herauszuzoomen, und auseinander, um wieder hineinzuzoomen.',
@@ -481,14 +484,14 @@ const deStrings = <String, String>{
   "Most servers can't be reached from a browser; use the app instead.":
       'Die meisten Server sind aus einem Browser nicht erreichbar; nutze stattdessen die App.',
   'Could not sync {n} item(s): {first}': '{n} Element(e) konnten nicht synchronisiert werden: {first}',
-  'First, put it on your home screen': 'Zuerst auf den Home-Bildschirm',
-  'Opened from the home screen it is a real app, and your notes stay safe. In a browser tab they can be lost.':
-      'Vom Home-Bildschirm geöffnet ist es eine richtige App, und deine Notizen sind sicher. In einem Browser-Tab können sie verloren gehen.',
+  'First, add this web app to your home screen': 'Zuerst diese Web-App zum Home-Bildschirm hinzufügen',
+  'This is a web app, not an App Store app. Added to your home screen it opens full screen like an app, and your notes stay safe. In a browser tab they can be lost.':
+      'Das ist eine Web-App, keine App aus dem App Store. Zum Home-Bildschirm hinzugefügt öffnet sie sich im Vollbild wie eine App, und deine Notizen sind sicher. In einem Browser-Tab können sie verloren gehen.',
   'Tap the Share button, the square with an arrow, in Safari.':
       'Tippe in Safari auf „Teilen“, das Quadrat mit dem Pfeil.',
   'Scroll down and tap “Add to Home Screen”.':
       'Scrolle nach unten und tippe auf „Zum Home-Bildschirm“.',
-  'Tap “Add”, then open the app from its icon.':
-      'Tippe auf „Hinzufügen“ und öffne die App über ihr Symbol.',
+  'Tap “Add”, then open it from its icon.':
+      'Tippe auf „Hinzufügen“ und öffne sie über ihr Symbol.',
   'Continue in the browser anyway': 'Trotzdem im Browser weitermachen',
 };

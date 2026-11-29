@@ -4,7 +4,11 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, TapGestureRecognizer, kTouchSlop;
+    show
+        HorizontalDragGestureRecognizer,
+        PointerDeviceKind,
+        TapGestureRecognizer,
+        kTouchSlop;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart'
     show rootBundle, HardwareKeyboard, KeyEvent, KeyUpEvent, LogicalKeyboardKey;
@@ -198,6 +202,38 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   Map<String, List<CalendarEvent>> _events = {};
   int _loadId = 0;
   String? _lastReported;
+
+  /// Bumped whenever the pages may look different, so the page swiper builds
+  /// them anew; not by a swipe to the next page, which only moves the open
+  /// one along (the pages it has are still right, and building them all
+  /// again just as one lands is a stutter on a phone).
+  int _pagesRevision = 0;
+  bool _pagesChanged = true;
+  bool _onlyTurning = false;
+
+  @override
+  void setState(VoidCallback fn) {
+    if (!_onlyTurning) _pagesChanged = true;
+    super.setState(fn);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pagesChanged = true;
+  }
+
+  @override
+  void didUpdateWidget(WeekPlannerScreen old) {
+    super.didUpdateWidget(old);
+    _pagesChanged = true;
+  }
+
+  @override
+  void reassemble() {
+    super.reassemble();
+    _pagesChanged = true;
+  }
   bool _askedToSignIn = false;
 
   late final AnimationController _turnCtl = AnimationController(
@@ -387,8 +423,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
           : const <CalendarEvent>[];
       if (!mounted || id != _loadId) return; // superseded by a newer load
       final problem = _calendar.lastError;
-      // Signed out of Google in the browser: ask to sign in again. The popup
-      // needs a tap, so the message carries the button.
+      // Signed out of Google in the browser: ask to sign in again. That
+      // leaves the app for Google's page, so only on a tap: the message
+      // carries the button.
       final signedOut = CalendarAccounts.instance.slots
           .any((a) => a.google?.needsSignIn ?? false);
       if (!signedOut) {
@@ -888,27 +925,51 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   /// Runs the turn once the leaf has been photographed.
   void _startTurn() {
     _turnCtl.forward(from: 0).whenComplete(() {
-      if (mounted) setState(() => _turning = null);
+      if (!mounted) return;
+      setState(() => _turning = null);
+      // Swiped again while it turned: turn on, one leaf at a time.
+      final more = _turnMode == _mode ? _queued.sign : 0;
+      _queued = more == 0 ? 0 : _queued - more;
+      // A frame later: the finished leaf must go before the next is
+      // photographed.
+      if (more != 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _shift(more);
+        });
+      }
     });
   }
+
+  /// Turns asked for while a leaf was still turning (negative: back).
+  int _queued = 0;
 
   final _notesKey = GlobalKey<NotesPagesViewState>();
 
   /// Swiping a two-page spread sideways turns it, as the arrows do (the
-  /// curl shows when it is on).
-  Widget _swipeToTurn(Widget child) => GestureDetector(
-    onHorizontalDragEnd: (d) {
+  /// curl shows when it is on): a flick, or a slower drag over a quarter of
+  /// the book.
+  Widget _swipeToTurn(Widget child) => _SwipeLayer(
+    onStart: (_) => _swipeDx = 0,
+    onUpdate: (d) => _swipeDx += d.primaryDelta ?? 0,
+    onEnd: (d) {
       final v = d.primaryVelocity ?? 0;
-      if (v < -300) _shift(1);
-      if (v > 300) _shift(-1);
+      final far = _bookArea.width / 4;
+      if (v < -300 || (v <= 300 && _swipeDx < -far)) _shift(1);
+      if (v > 300 || (v >= -300 && _swipeDx > far)) _shift(-1);
     },
     child: child,
   );
+
+  /// How far the finger has gone sideways in the swipe under way.
+  double _swipeDx = 0;
 
   void _shift(int dir) => _mode == _ViewMode.notebook
       ? _notesKey.currentState?.shift(dir)
       : _slides && _mode != _ViewMode.notebook
       ? _shiftPage(dir)
+      : _turning != null &&
+            DateTime.now().difference(_turnStarted) < const Duration(seconds: 4)
+      ? _queued += dir
       : _mode == _ViewMode.week
       ? _flipTo(DateTime(_monday.year, _monday.month, _monday.day + 7 * dir))
       : _mode == _ViewMode.month
@@ -942,6 +1003,15 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     _reach = _baseReach;
     PaperSounds.instance.pageTurn();
     FocusManager.instance.primaryFocus?.unfocus();
+    _onlyTurning = true;
+    try {
+      _turnBy(dir);
+    } finally {
+      _onlyTurning = false;
+    }
+  }
+
+  void _turnBy(int dir) {
     switch (_mode) {
       case _ViewMode.month:
         _setMonth(DateTime(_month.year, _month.month + dir));
@@ -1056,8 +1126,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     // Nearly past the pages with events loaded: load further on. (Years
     // each hold so much that one either side is plenty.)
     final far = math.max(at.abs(), (at + 1).abs());
-    // The page beyond those in view is built ahead too, so it counts.
-    if (_mode != _ViewMode.year && far + 2 > _reach) {
+    // The page beyond those in view is built ahead too, so it counts. (Not
+    // one more: then every swipe loaded, and redrew every page mid-slide.)
+    if (_mode != _ViewMode.year && far + 1 > _reach) {
       // Well ahead, so a long drag loads (and redraws) only now and then.
       _reach = far + 5;
       _loadEvents(saved: true);
@@ -1143,6 +1214,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_pagesChanged) _pagesRevision++;
+    _pagesChanged = false;
     final sections = _mode == _ViewMode.week
         ? [for (var i = 0; i < 8; i++) _section(i)]
         : const <Section>[];
@@ -1283,6 +1356,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                             ),
                                             onTurn: _swiped,
                                             onProgress: _slideProgress,
+                                            revision: _pagesRevision,
                                           )
                                         : _swipeToTurn(
                                             _spreadOrTurn(
@@ -1309,6 +1383,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                             },
                                             onTurn: _swiped,
                                             onProgress: _slideProgress,
+                                            revision: _pagesRevision,
                                           )
                                         : _swipeToTurn(
                                             _spreadOrTurn(
@@ -1333,15 +1408,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                                       ),
                                       onTurn: _swiped,
                                       onProgress: _slideProgress,
+                                      revision: _pagesRevision,
                                     )
-                                  : GestureDetector(
-                                      // Swipe the book sideways to turn the page.
-                                      onHorizontalDragEnd: (d) {
-                                        final v = d.primaryVelocity ?? 0;
-                                        if (v < -300) _shift(1);
-                                        if (v > 300) _shift(-1);
-                                      },
-                                      child:
+                                  : _swipeToTurn(
                                           _turning == null || _turnMode != _mode
                                           ? _Book(
                                               // Left page: Mon–Thu. Right: Fri–Sun + notes.
@@ -3037,29 +3106,44 @@ class _EventLineState extends State<_EventLine> {
 
 /// Horizontal ruled lines, aligned to the text line height.
 class _RulesPainter extends CustomPainter {
-  const _RulesPainter(this.line);
+  _RulesPainter(this.line)
+      : color = _ruleColor,
+        dots = Palette.look?.rules == RuleKind.dots;
 
   final double line;
 
+  /// Taken when built, so the rules are drawn again only when they change
+  /// (not on every rebuild of the page).
+  final Color color;
+  final bool dots;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = _ruleColor
-      ..strokeWidth = 1;
-    final dots = Palette.look?.rules == RuleKind.dots;
-    for (var y = line - 3; y < size.height; y += line) {
-      if (dots) {
-        for (var x = 0.0; x < size.width; x += 7) {
-          canvas.drawCircle(Offset(x + 1, y), 0.9, paint);
-        }
-      } else {
-        canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    if (dots) {
+      // One call for all the dots of a line: drawing thousands of circles
+      // one by one is slow, the more so in a browser.
+      final paint = Paint()
+        ..color = color
+        ..strokeWidth = 1.8
+        ..strokeCap = StrokeCap.round;
+      for (var y = line - 3; y < size.height; y += line) {
+        canvas.drawPoints(ui.PointMode.points, [
+          for (var x = 0.0; x < size.width; x += 7) Offset(x + 1, y),
+        ], paint);
       }
+      return;
+    }
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    for (var y = line - 3; y < size.height; y += line) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
     }
   }
 
   @override
-  bool shouldRepaint(_RulesPainter old) => true;
+  bool shouldRepaint(_RulesPainter old) =>
+      old.line != line || old.color != color || old.dots != dots;
 }
 
 /// Month overview: the days of the month listed like a notebook index, 1–16
@@ -3371,7 +3455,7 @@ class _MonthNotesState extends State<_MonthNotes> {
         ),
         Expanded(
           child: CustomPaint(
-            painter: const _RulesPainter(_lineHeight),
+            painter: _RulesPainter(_lineHeight),
             child: TextField(
               key: ValueKey(widget.storageKey),
               controller: _controller,
@@ -3632,7 +3716,14 @@ class _PageSwiper extends StatefulWidget {
     this.onProgress,
     this.lowest,
     this.highest,
+    this.revision,
   });
+
+  /// Changes whenever the pages may look different: the pages built so far
+  /// are dropped and built anew. The same after a turn, so the pages built
+  /// stay, the next one along already as it was drawn. Null: built anew on
+  /// every change.
+  final int? revision;
 
   /// The furthest the pages may go either way, in steps from the open page
   /// (null: no end).
@@ -3672,8 +3763,8 @@ class _PageSwiperState extends State<_PageSwiper>
   /// Where the pages were when the finger came down, in pages.
   double _from = 0;
 
-  /// The pages built since the open one last changed, by steps away.
-  final _pages = <int, Widget>{};
+  /// The pages built since [_PageSwiper.revision] last changed, by id.
+  final _pages = <Object, Widget>{};
 
   /// How many pages the open one has slid along (fractional mid-slide).
   double get _pos => -_shift.value / _span;
@@ -3681,7 +3772,9 @@ class _PageSwiperState extends State<_PageSwiper>
   @override
   void didUpdateWidget(_PageSwiper old) {
     super.didUpdateWidget(old);
-    _pages.clear();
+    if (widget.revision == null || widget.revision != old.revision) {
+      _pages.clear();
+    }
   }
 
   @override
@@ -3691,7 +3784,7 @@ class _PageSwiperState extends State<_PageSwiper>
     super.dispose();
   }
 
-  Widget _page(int n) => _pages[n] ??= widget.page(n);
+  Widget _page(int n) => _pages[widget.idAt(n)] ??= widget.page(n);
 
   /// The ids of the pages laid out in the last build.
   var _built = <Object>{};
@@ -3701,26 +3794,40 @@ class _PageSwiperState extends State<_PageSwiper>
 
   /// A page out of view that isn't there yet is first built in the frame
   /// after: a new view, or the open page after a swipe, shows that much
-  /// sooner. It is hidden, so nothing looks different.
+  /// sooner. It is hidden, so nothing looks different. And only once the
+  /// pages are still: building one takes several frames' time on a phone,
+  /// which mid-slide is a visible stutter.
   void _buildLater(Object id) {
-    if (_waiting.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        setState(() {
-          _built.addAll(_waiting);
-          _waiting.clear();
-        });
-      });
-    }
+    if (_waiting.isEmpty) _whenStill();
     _waiting.add(id);
   }
+
+  void _whenStill() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _waiting.isEmpty) return;
+      // Moving frames keep coming, so this is asked again on the next.
+      if (_holding || _shift.isAnimating) return _whenStill();
+      setState(() {
+        _built.addAll(_waiting);
+        _waiting.clear();
+      });
+    });
+  }
+
+  /// Whether a finger is on the pages.
+  bool _holding = false;
 
   void _start(DragStartDetails d) {
     // Catch the pages where they are, even mid-slide.
     _shift.stop();
+    _holding = true;
+    _caught = _target;
     _target = null;
     _from = _pos;
   }
+
+  /// Where the pages were sliding to when the finger caught them.
+  int? _caught;
 
   void _drag(DragUpdateDetails d) {
     final lo = widget.lowest, hi = widget.highest;
@@ -3736,10 +3843,14 @@ class _PageSwiperState extends State<_PageSwiper>
     final lo = p.floor();
     final frac = p - lo;
     final int n;
+    // A flick goes on from where the pages were already headed: flicked
+    // twice, two pages on, however short the second one.
+    final caught = _caught;
     if (v < -300) {
-      n = lo + 1;
+      n = caught == null ? lo + 1 : math.max(lo + 1, caught + 1);
     } else if (v > 300) {
-      n = frac > 0 ? lo : lo - 1;
+      final back = frac > 0 ? lo : lo - 1;
+      n = caught == null ? back : math.min(back, caught - 1);
     } else if (p >= _from) {
       // Going forwards: a third of the way onto the next page is enough.
       n = frac > 1 / 3 ? lo + 1 : lo;
@@ -3754,6 +3865,7 @@ class _PageSwiperState extends State<_PageSwiper>
   void turn(int dir) => _go((_target ?? _pos.round()) + dir, 0);
 
   void _go(int n, double speed) {
+    _holding = false; // every drag ends here (let go or cancelled)
     // No bit shifts for "no end": on the web `-1 << 30` comes out positive,
     // the bounds cross and clamp throws, so no page would ever settle.
     final lo = widget.lowest, hi = widget.highest;
@@ -3803,10 +3915,10 @@ class _PageSwiperState extends State<_PageSwiper>
       builder: (context, box) {
         _span = box.maxWidth + _gap;
         final ink = InkSettings.instance;
-        return GestureDetector(
+        return _SwipeLayer(
           // With the pen on, a stroke across the page is writing: only
           // fingers that don't draw turn the week.
-          supportedDevices: !ink.penOn
+          devices: !ink.penOn
               ? null
               : ink.fingerDraws
               ? const {PointerDeviceKind.mouse, PointerDeviceKind.trackpad}
@@ -3815,10 +3927,10 @@ class _PageSwiperState extends State<_PageSwiper>
                   PointerDeviceKind.mouse,
                   PointerDeviceKind.trackpad,
                 },
-          onHorizontalDragStart: _start,
-          onHorizontalDragUpdate: _drag,
-          onHorizontalDragEnd: _end,
-          onHorizontalDragCancel: () => _go(_pos.round(), 0),
+          onStart: _start,
+          onUpdate: _drag,
+          onEnd: _end,
+          onCancel: () => _go(_pos.round(), 0),
           child: ClipRect(
             child: AnimatedBuilder(
               animation: _shift,
@@ -3830,7 +3942,10 @@ class _PageSwiperState extends State<_PageSwiper>
                 // so no page is first built in the middle of a swipe.
                 final lo = p.floor();
                 final hi = (p - lo) * _span > 0.5 ? lo + 1 : lo;
-                _pages.removeWhere((n, _) => n < lo - 2 || n > hi + 2);
+                final near = {
+                  for (var n = lo - 2; n <= hi + 2; n++) widget.idAt(n),
+                };
+                _pages.removeWhere((id, _) => !near.contains(id));
                 final built = <Object>{};
                 // Keyed by page, so the page swiped in carries on as the open
                 // one, just as it was drawn.
@@ -3869,6 +3984,67 @@ class _PageSwiperState extends State<_PageSwiper>
           ),
         );
       },
+    );
+  }
+}
+
+/// Sideways drags over [child], for turning its pages.
+///
+/// Laid over the page rather than around it, so it hears of a finger moving
+/// before anything on the page does: a text field (which on Android takes
+/// any sideways drag that starts on its text, to move the cursor) can't
+/// swallow the swipe. Taps, a pen (which takes its stroke the moment it
+/// lands), a selected photo (which takes the finger after a few pixels) and
+/// scrolling up and down still go to the page.
+class _SwipeLayer extends StatelessWidget {
+  const _SwipeLayer({
+    required this.child,
+    this.devices,
+    this.onStart,
+    this.onUpdate,
+    this.onEnd,
+    this.onCancel,
+  });
+
+  final Widget child;
+
+  /// The pointers that may swipe (null: all).
+  final Set<PointerDeviceKind>? devices;
+  final GestureDragStartCallback? onStart;
+  final GestureDragUpdateCallback? onUpdate;
+  final GestureDragEndCallback? onEnd;
+  final GestureDragCancelCallback? onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = MediaQuery.maybeGestureSettingsOf(context);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        Positioned.fill(
+          child: RawGestureDetector(
+            // Over all of it, the desk between two sliding pages included,
+            // yet the page under it still gets the finger too.
+            behavior: HitTestBehavior.translucent,
+            gestures: {
+              HorizontalDragGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    HorizontalDragGestureRecognizer
+                  >(
+                    () => HorizontalDragGestureRecognizer(debugOwner: this),
+                    (r) => r
+                      ..supportedDevices = devices
+                      ..gestureSettings = settings
+                      ..onStart = onStart
+                      ..onUpdate = onUpdate
+                      ..onEnd = onEnd
+                      ..onCancel = onCancel,
+                  ),
+            },
+          ),
+        ),
+      ],
     );
   }
 }

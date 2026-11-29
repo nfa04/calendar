@@ -120,7 +120,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   bool get signedIn => kIsWeb ? _webTokenValid : _refreshToken != null;
 
   /// In the browser: the account is known but its hour is up, so it must
-  /// sign in again (which takes a tap: browsers block popups otherwise).
+  /// sign in again, on a tap (it leaves the app for Google's page).
   bool get needsSignIn => kIsWeb && _email != null && !signedIn;
 
   bool get _webTokenValid =>
@@ -152,29 +152,44 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     }
   }
 
-  /// Browser sign-in: Google's implicit flow in a popup. Returns false when the
-  /// popup was closed or access denied.
+  /// In the browser: runs just before the app leaves for Google's sign-in, to
+  /// save what hasn't been saved yet (the page is gone until Google sends
+  /// the browser back).
+  static Future<void> Function()? beforeWebSignIn;
+
+  /// Browser sign-in: Google's implicit flow, in this tab (popups are blocked
+  /// or awkward in mobile browsers). Never returns: the app loads again when
+  /// Google sends the browser back, and [finishWebSignIn] takes it from there.
   Future<bool> _signInWeb() async {
     if (!supported) {
       throw const CalendarException(
           'Google sign-in is not set up in this build (web client id missing).');
     }
     final state = _random(16);
-    final String? fragment;
-    try {
-      fragment = await webAuthPopup(_authEndpoint.replace(queryParameters: {
-        'client_id': GoogleOAuthConfig.webClientId,
-        'redirect_uri': webRedirectUri(),
-        'response_type': 'token',
-        'scope': GoogleOAuthConfig.scopes.where((s) => s != 'openid').join(' '),
-        'state': state,
-        'prompt': 'select_account',
-      }));
-    } on StateError catch (e) {
-      throw CalendarException(e.message);
-    }
-    if (fragment == null) return false;
-    final q = Uri.splitQueryString(fragment);
+    final url = _authEndpoint.replace(queryParameters: {
+      'client_id': GoogleOAuthConfig.webClientId,
+      'redirect_uri': webRedirectUri(),
+      'response_type': 'token',
+      'scope': GoogleOAuthConfig.scopes.where((s) => s != 'openid').join(' '),
+      'state': state,
+      'prompt': 'select_account',
+    });
+    await beforeWebSignIn?.call();
+    return webAuthRedirect(
+        url,
+        jsonEncode({
+          'state': state,
+          'account': accountId,
+          // An account signed in before only needs a new hour; one that never
+          // was is being added.
+          'adding': _email == null,
+        }));
+  }
+
+  /// Finishes a browser sign-in with Google's [answer] (the redirect's
+  /// fragment), which must carry [state]. False when access was denied.
+  Future<bool> finishWebSignIn(String answer, String state) async {
+    final q = Uri.splitQueryString(answer);
     if (q['error'] != null) {
       if (q['error'] == 'access_denied') return false;
       throw CalendarException('Google sign-in failed: ${q['error']}');
@@ -269,7 +284,6 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   /// Opens Google's sign-in in the browser. Returns false when cancelled or
   /// timed out; throws [CalendarException] for real failures.
   Future<bool> signIn() async {
-    // First, so the popup still counts as opened by the tap.
     if (kIsWeb) return _signInWeb();
     if (!supported) {
       throw const CalendarException(

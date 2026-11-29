@@ -69,7 +69,7 @@ void main() {
     testWidgets('first launch: welcome, then the notebook ($name)',
         (tester) async {
       await _start(tester, size);
-      expect(find.text('Your calendar, written by hand'), findsOneWidget);
+      expect(find.text('Your calendar, your way'), findsOneWidget);
       expect(find.byTooltip('Menu'), findsNothing);
 
       await tester.tap(find.text('Next'));
@@ -99,7 +99,7 @@ void main() {
 
   testWidgets('no welcome when it is not the first launch', (tester) async {
     await _start(tester, const Size(400, 800), welcome: false);
-    expect(find.text('Your calendar, written by hand'), findsNothing);
+    expect(find.text('Your calendar, your way'), findsNothing);
     expect(find.byTooltip('Menu'), findsOneWidget);
   });
 

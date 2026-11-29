@@ -54,8 +54,10 @@ No Google Play Services needed, so it works on GrapheneOS.
    the secret `GOOGLE_CLIENT_SECRET`.
 
 ## Web build
-A browser has no loopback server, so the web build signs in with a popup
-(Google's implicit flow, no secret) and needs its own client:
+A browser has no loopback server, so the web build signs in by going to
+Google's page in the same tab (Google's implicit flow, no secret). Google sends
+the browser back to `oauth.html`, which hands the answer to the app and returns
+to it. The web build needs its own client:
 
 1. **Credentials → Create credentials → OAuth client ID → Web application.**
 2. **Authorized JavaScript origins:** the site's origin, e.g. `https://nfa04.github.io`
