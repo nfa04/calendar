@@ -241,7 +241,10 @@ void main() {
     expect(a.engine.error, isNotNull);
     server.down = false;
     // No edit, no resume: only the retry can bring it across.
-    for (var i = 0; i < 50 && server.files.isEmpty; i++) {
+    // The file lands before the retry has finished, so wait for it to end too.
+    for (var i = 0;
+        i < 50 && (server.files.isEmpty || a.engine.running);
+        i++) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(server.files, hasLength(1));
