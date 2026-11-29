@@ -3754,7 +3754,11 @@ class _PageSwiperState extends State<_PageSwiper>
   void turn(int dir) => _go((_target ?? _pos.round()) + dir, 0);
 
   void _go(int n, double speed) {
-    n = n.clamp(widget.lowest ?? -1 << 30, widget.highest ?? 1 << 30);
+    // No bit shifts for "no end": on the web `-1 << 30` comes out positive,
+    // the bounds cross and clamp throws, so no page would ever settle.
+    final lo = widget.lowest, hi = widget.highest;
+    if (lo != null && n < lo) n = lo;
+    if (hi != null && n > hi) n = hi;
     _target = n;
     final target = -n * _span;
     final distance = (target - _shift.value).abs();

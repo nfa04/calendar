@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:pen_ink/pen_ink.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -39,7 +40,14 @@ class InkSettings extends ChangeNotifier {
   InkSettings._();
   static final InkSettings instance = InkSettings._();
 
-  bool _visible = true, _penOn = false, _erasing = false, _finger = false;
+  bool _visible = true, _penOn = false, _erasing = false;
+
+  /// "Draw with finger" as set in settings; null until it is set.
+  bool? _finger;
+
+  /// Whether a pen has ever touched the screen here. Until one has (a phone,
+  /// say), fingers are all there is to write with, so they draw.
+  bool _stylusSeen = false;
   bool _lassoing = false;
   int _color = 0;
   InkTool _tool = InkTool.pen;
@@ -73,23 +81,41 @@ class InkSettings extends ChangeNotifier {
         InkTool.marker => 'Marker',
         InkTool.highlighter => 'Highlighter',
       };
-  bool get fingerDraws => _finger;
+  bool get fingerDraws => _finger ?? !_stylusSeen;
   int get color => _color;
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     _visible = p.getBool('ink_visible') ?? true;
-    _finger = p.getBool('ink_finger') ?? false;
+    _finger = p.getBool('ink_finger');
+    _stylusSeen = p.getBool('ink_stylus_seen') ?? false;
+    if (!_stylusSeen) {
+      GestureBinding.instance.pointerRouter.addGlobalRoute(_watchForPen);
+    }
     _color = (p.getInt('ink_color') ?? 0);
     if (!InkPalette.isCustom(_color)) _color = _color.clamp(0, InkPalette.count - 1);
     final t = p.getInt('ink_tool') ?? 0;
     _tool = InkTool.values[t.clamp(0, InkTool.values.length - 1)];
   }
 
+  void _watchForPen(PointerEvent e) {
+    if (e is! PointerDownEvent ||
+        (e.kind != PointerDeviceKind.stylus &&
+            e.kind != PointerDeviceKind.invertedStylus)) {
+      return;
+    }
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_watchForPen);
+    _stylusSeen = true;
+    notifyListeners();
+    _save();
+  }
+
   Future<void> _save() async {
     final p = await SharedPreferences.getInstance();
     await p.setBool('ink_visible', _visible);
-    await p.setBool('ink_finger', _finger);
+    final f = _finger;
+    if (f != null) await p.setBool('ink_finger', f);
+    await p.setBool('ink_stylus_seen', _stylusSeen);
     await p.setInt('ink_color', _color);
     await p.setInt('ink_tool', _tool.index);
   }
