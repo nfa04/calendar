@@ -14,7 +14,7 @@ window.SITE = {
   message: [
     "Liebi Masha",
     "Ganz viel Spass mit de Kalenderapp! Ich hoff ich ha dini Vorstellig vo \"cute\" troffe. Wenn du no irgendwelchi Wünsch für Änderige hesch, gib eif Bscheid!",
-    "Jetzt aber erstmol en ganz en schöne Geburtstag und los dich ordentlich fiire, das hesch dir verdient! Du bisch super und ich schätz dich und unseri Fründschaft wirklich megaa!",
+    "Jetzt aber erstmol en ganz en schöne Geburtstag und los dich ordentlich fiire, das hesch dir verdient! Du bisch super und mir sehr ans Herz gwachse, übers letzte Johr nomol einiges meh. Ich schätz dich und unseri Fründschaft wirklich megaa!",
     "Gniess din Tag, alles gueti und han dich lieb!"
   ],
   signature: "Din Noel",
