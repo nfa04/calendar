@@ -13,11 +13,12 @@ window.SITE = {
   // TODO: your message. One string per paragraph, plain text.
   message: [
     "Liebi Masha",
-    "Ganz viel Spass mit de Kalenderapp! Ich hoff ich ha dini Vorstellig vo \"cute\" troffe. Wenn du no irgendwelchi Wünsch für Änderige hesch, gib eif Bscheid!",
-    "Jetzt aber erstmol en ganz en schöne Geburtstag und los dich ordentlich fiire, das hesch dir verdient! Du bisch super und mir sehr ans Herz gwachse, übers letzte Johr nomol einiges meh. Danke für die viele coole Erlebnis. Ich schätz dich und unseri Fründschaft wirklich seeeehr!",
-    "Gniess din Tag, alles gueti und han dich lieb!"
+    "Du heschs warte endlich überstande...",
+    "Ganz viel Spass mit dinere Kalenderapp! Ich hoff ich ha dini Vorstellig vo \"cute\" troffe. Wenn du no irgendwelchi Wünsch für Änderige hesch, gib eif Bscheid!",
+    "Jetzt aber erstmol en ganz en schöne Geburtstag und los dich ordentlich fiire, das hesch dir verdient! Du bisch super und mir sehr ans Herz gwachse, übers letzte Johr nomol meh. Het sehr viel Spass gmacht so viel cooli Sache mit dir z mache! Ich schätz dich und unseri Fründschaft wirklich sehr!",
+    "Gniess din Tag, alles Gueti und han dich lieb!"
   ],
-  signature: "Din Noel",
+  signature: "Noel",
 
   // Where the web build lives (the workflow puts it under /live/).
   liveUrl: "calendar/",
