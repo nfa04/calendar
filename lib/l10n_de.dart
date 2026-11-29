@@ -316,8 +316,8 @@ const deStrings = <String, String>{
   'Close': 'Schliessen',
 
   // Errors
-  'No calendar is available on this platform.':
-      'Auf dieser Plattform ist kein Kalender verfügbar.',
+  'No calendar is connected yet. You can connect one in Settings, under Accounts.':
+      'Noch kein Kalender verbunden. Du kannst einen in den Einstellungen unter «Konten» verbinden.',
   'Calendar access was not granted.':
       'Der Kalenderzugriff wurde nicht erlaubt.',
   'The event could not be read.': 'Der Termin konnte nicht gelesen werden.',

@@ -2792,11 +2792,22 @@ class _SectionView extends StatelessWidget {
                           final noteLine = fullEvents && !expanded && !typing
                               ? 1
                               : 0;
-                          final maxLines =
-                              ((box.maxHeight * share / line).floor() -
-                                      (composer ? 1 : 0) -
-                                      noteLine)
-                                  .clamp(0, 1000);
+                          final reserved = (composer ? 1 : 0) + noteLine;
+                          // A short day (a tablet held sideways) would get a
+                          // single line, which "+n more" takes alone: no
+                          // event at all shows. Give it two (one event and
+                          // "+n more") while the notes still keep a line.
+                          final total = (box.maxHeight / line + 1e-6).floor();
+                          final atLeast = typing
+                              ? 0
+                              : math.min(2, total - reserved - 1);
+                          final maxLines = math
+                              .max(
+                                (box.maxHeight * share / line + 1e-6).floor() -
+                                    reserved,
+                                atLeast,
+                              )
+                              .clamp(0, 1000);
                           final events = section.events;
                           final overflow =
                               !expanded && events.length > maxLines;
@@ -3352,14 +3363,6 @@ class _DayRow extends StatelessWidget {
               child: Row(
                 children: [
                   for (var i = 0; i < events.length; i++) ...[
-                    if (i > 0)
-                      Text(
-                        '  ·  ',
-                        style: TextStyle(
-                          fontSize: dense ? 10 : 11,
-                          color: _mutedColor,
-                        ),
-                      ),
                     Flexible(
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
@@ -3367,6 +3370,14 @@ class _DayRow extends StatelessWidget {
                         child: Text.rich(
                           TextSpan(
                             children: [
+                              // The dot before it shrinks with it, so a
+                              // day with many events never runs off the
+                              // page.
+                              if (i > 0)
+                                TextSpan(
+                                  text: '  ·  ',
+                                  style: TextStyle(color: _mutedColor),
+                                ),
                               if (!events[i].isAllDay)
                                 TextSpan(
                                   text:

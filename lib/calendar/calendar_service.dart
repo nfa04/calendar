@@ -171,7 +171,7 @@ class CalendarService {
       throw const CalendarException('Give the calendar a name.');
     }
     if (p is! CompositeCalendarProvider) {
-      throw const CalendarException('No calendar is available on this platform.');
+      throw const CalendarException('No calendar is connected yet. You can connect one in Settings, under Accounts.');
     }
     return p.createCalendar(name: trimmed, colorHex: colorHex, target: target);
   }
@@ -297,7 +297,7 @@ class CalendarService {
   Future<void> _requireAccess() async {
     if (!isAvailable) {
       throw const CalendarException(
-          'No calendar is available on this platform.');
+          'No calendar is connected yet. You can connect one in Settings, under Accounts.');
     }
     if (!await ensureAccess(prompt: true)) {
       throw const CalendarException('Calendar access was not granted.');

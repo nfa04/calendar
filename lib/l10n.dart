@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import 'clock_stub.dart' if (dart.library.js_interop) 'clock_web.dart';
 import 'l10n_de.dart';
 
 /// Languages the app is translated into. English is the source language: the
@@ -27,11 +28,19 @@ class L10n {
 
   /// Called with the app's media query whenever it changes.
   static void setClock(bool alwaysUse24HourFormat) {
+    // A browser never passes on the device's 24-hour switch (Flutter then
+    // always says 12 hours), so there the language and region decide.
+    if (kIsWeb) {
+      use24h = (_browser24h ??= browserUses24h()) ?? lang != 'en';
+      return;
+    }
     use24h = switch (defaultTargetPlatform) {
       TargetPlatform.android || TargetPlatform.iOS => alwaysUse24HourFormat,
       _ => true,
     };
   }
+
+  static bool? _browser24h;
 }
 
 /// A time of day as the device shows it: "09:00" or "9:00 AM".

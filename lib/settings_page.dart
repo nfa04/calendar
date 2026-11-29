@@ -414,7 +414,13 @@ class _DefaultCalendarState extends State<_DefaultCalendar> {
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
       child: Row(children: [
         Expanded(child: Text(tr('New events go to'))),
-        DropdownButton<String?>(
+        // Shrinks with a narrow screen (a long calendar name is cut short)
+        // instead of running off its edge.
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
+            child: DropdownButton<String?>(
+          isExpanded: true,
           value: value,
           items: [
             DropdownMenuItem(value: null, child: Text(tr('Default'))),
@@ -442,6 +448,8 @@ class _DefaultCalendarState extends State<_DefaultCalendar> {
             setState(() => _id = v);
             CalendarService.instance.setDefaultCalendarId(v);
           },
+            ),
+          ),
         ),
       ]),
     );

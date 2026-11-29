@@ -7,7 +7,7 @@ class UnsupportedCalendarProvider implements CalendarProvider {
   const UnsupportedCalendarProvider();
 
   static const _error =
-      CalendarException('No calendar is available on this platform.');
+      CalendarException('No calendar is connected yet. You can connect one in Settings, under Accounts.');
 
   @override
   bool get isAvailable => false;
