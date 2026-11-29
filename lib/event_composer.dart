@@ -372,7 +372,11 @@ class _EventComposerState extends State<_EventComposer> {
                   : null,
               child: SizedBox(
                 width: (editing ? 52 + 36 : 92) - _ChipSlot.width(context),
-                child: FittedBox(
+                // The time is scaled to fit this slot; the right padding
+                // keeps a gap before the title, which otherwise touches it.
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
@@ -388,6 +392,7 @@ class _EventComposerState extends State<_EventComposer> {
                       color: timed || multi ? _inkColor : _mutedColor,
                       decoration: TextDecoration.underline,
                       decorationColor: _ruleColor),
+                ),
                 ),
                 ),
               ),
