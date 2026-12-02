@@ -16,6 +16,9 @@ class _Server implements CalendarProvider {
   var _n = 0;
   String? refuse; // an id the server will not change
 
+  /// Titles of new events the server will refuse (not an offline error).
+  final refuseTitles = <String>{};
+
   /// Runs in the middle of the next create (after the server stored it).
   Future<void> Function()? duringCreate;
 
@@ -79,6 +82,7 @@ class _Server implements CalendarProvider {
     EventExtras extras = const EventExtras(),
   }) async {
     _net();
+    if (refuseTitles.contains(title)) throw const CalendarException('forbidden');
     final id = 'e${++_n}';
     events[id] = CalendarEvent(
         id: id,
@@ -484,6 +488,154 @@ void main() {
       expect(await titles(c), isEmpty); // this week read fine
       server.readTrouble = true;
       expect(await next(), ['Next week'], reason: 'still not in the saved copy');
+    });
+  });
+
+  group('the previous account\'s refused changes', () {
+    OfflineCalendar? current;
+
+    Future<void> restart() async {
+      current?.dispose();
+      ProblemCenter.instance.reset();
+      CalendarOutbox.instance.queued.value = 0;
+      CalendarOutbox.instance.takeFailures();
+      current = open();
+      await current!.listEvents(mon, sun);
+    }
+
+    /// A new event made under me@x that the server refuses: it ends up in the
+    /// failed table. Then the app restarts with [account] = other@x.
+    Future<void> refusedThenOtherAccount(List<String> titles, {bool alsoWaiting = false}) async {
+      final c = open();
+      server.offline = true;
+      for (final t in titles) {
+        server.refuseTitles.add(t);
+        await c.createEvent(
+            title: t, start: DateTime(2026, 11, 24, 9), end: DateTime(2026, 11, 24, 10));
+      }
+      server.offline = false;
+      await c.flush();
+      expect(await store.loadFailed('google'), hasLength(titles.length));
+      if (alsoWaiting) {
+        server.offline = true;
+        await c.createEvent(
+            title: 'Waiting', start: DateTime(2026, 11, 25, 9), end: DateTime(2026, 11, 25, 10));
+        expect(await store.loadOutbox('google'), hasLength(1));
+        server.offline = false;
+      }
+      c.dispose();
+      account = 'other@x';
+      await restart();
+    }
+
+    Problem? oldAccountProblem() => ProblemCenter.instance.active
+        .where((p) => p.id == 'calendar:old-account:google')
+        .firstOrNull;
+
+    void expectNothingLeft() {
+      expect(oldAccountProblem(), isNull);
+      expect(ProblemCenter.instance.active.where((p) => p.id.startsWith('calendar:failed:')),
+          isEmpty);
+    }
+
+    test('are offered as old-account changes, not as failed ones', () async {
+      await refusedThenOtherAccount(['Refused']);
+      expect(oldAccountProblem()!.message, contains('1 calendar change'));
+      expect(ProblemCenter.instance.active.where((p) => p.id.startsWith('calendar:failed:')),
+          isEmpty);
+    });
+
+    test('sent to the new account: gone after a restart and not sent again', () async {
+      await refusedThenOtherAccount(['Refused']);
+      server.refuseTitles.clear();
+      await current!.sendOldAccountChanges();
+      expect(server.events.values.map((e) => e.title), ['Refused']);
+      expect(await store.loadFailed('google'), isEmpty);
+      expect(await store.loadOutbox('google'), isEmpty);
+
+      await restart();
+      expectNothingLeft();
+      expect(await store.loadFailed('google'), isEmpty);
+      await current!.flush();
+      await current!.listEvents(mon, sun);
+      expect(server.events.values.map((e) => e.title), ['Refused'], reason: 'no duplicate');
+      expect(server.log, ['create Refused']);
+      expectNothingLeft();
+    });
+
+    test('discarded: gone after a restart, nothing sent', () async {
+      await refusedThenOtherAccount(['Refused']);
+      await current!.discardOldAccountChanges();
+      expect(await store.loadFailed('google'), isEmpty);
+
+      await restart();
+      expectNothingLeft();
+      expect(await store.loadFailed('google'), isEmpty);
+      expect(server.events, isEmpty);
+    });
+
+    test('one waiting and one refused: both sent, each cleared from its own table', () async {
+      await refusedThenOtherAccount(['Refused'], alsoWaiting: true);
+      expect(oldAccountProblem()!.message, contains('2 calendar changes'));
+      server.refuseTitles.clear();
+      await current!.sendOldAccountChanges();
+      expect(server.events.values.map((e) => e.title).toList()..sort(), ['Refused', 'Waiting']);
+      expect(await store.loadFailed('google'), isEmpty);
+      expect(await store.loadOutbox('google'), isEmpty);
+
+      await restart();
+      expectNothingLeft();
+      await current!.flush();
+      expect(server.events, hasLength(2), reason: 'no duplicates');
+    });
+
+    test('one waiting and one refused: both discarded from their own tables', () async {
+      await refusedThenOtherAccount(['Refused'], alsoWaiting: true);
+      await current!.discardOldAccountChanges();
+      expect(await store.loadFailed('google'), isEmpty);
+      expect(await store.loadOutbox('google'), isEmpty);
+
+      await restart();
+      expectNothingLeft();
+      expect(server.events, isEmpty);
+    });
+  });
+
+  group('event details', () {
+    final dentist = CalendarEvent(
+        id: 'e1',
+        calendarId: 'g:me@x',
+        title: 'Dentist',
+        start: DateTime(2026, 11, 24, 9),
+        end: DateTime(2026, 11, 24, 10));
+
+    test('offline: the error comes through, not the bare list event', () async {
+      final c = open();
+      server.events['e1'] = dentist;
+      server.offline = true;
+      await expectLater(
+          c.loadDetails(dentist),
+          throwsA(isA<CalendarException>().having((e) => e.offline, 'offline', isTrue)));
+    });
+
+    test('a waiting new event and a refused one answer locally, without the server', () async {
+      final c = open();
+      server.offline = true;
+      await c.createEvent(
+          title: 'Waiting', start: DateTime(2026, 11, 24, 9), end: DateTime(2026, 11, 24, 10));
+      final waiting = (await c.listEvents(mon, sun)).single;
+      expect(OfflineCalendar.isPendingId(waiting.id), isTrue);
+      // The server would throw if asked (offline); answering means it wasn't.
+      expect((await c.loadDetails(waiting)).title, 'Waiting');
+
+      server.refuseTitles.add('Waiting');
+      server.offline = false;
+      await c.flush();
+      final notSaved = (await c.listEvents(mon, sun)).single;
+      expect(OfflineCalendar.isNotSavedId(notSaved.id), isTrue);
+      server.offline = true;
+      expect((await c.loadDetails(notSaved)).id, notSaved.id);
+      expect(server.log, isEmpty);
     });
   });
 }

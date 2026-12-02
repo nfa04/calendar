@@ -5,9 +5,29 @@ import 'package:calendar_masha/problems.dart';
 import 'package:calendar_masha/reminders/delivery.dart';
 import 'package:calendar_masha/reminders/plan.dart';
 import 'package:calendar_masha/reminders/reminders.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+/// Stands in for Android's notification plugin under [NotificationPlugin]
+/// (which can't be replaced itself): counts asking and looking.
+class _FakeAndroid extends AndroidFlutterLocalNotificationsPlugin {
+  var requests = 0, looks = 0;
+  bool allowed = false;
+  @override
+  Future<bool?> requestNotificationsPermission() async {
+    requests++;
+    return allowed;
+  }
+
+  @override
+  Future<bool?> areNotificationsEnabled() async {
+    looks++;
+    return allowed;
+  }
+}
 
 class _Delivery implements ReminderDelivery {
   bool failShow = false;
@@ -165,5 +185,66 @@ void main() {
     final from = DateTime(2026, 3, 23), to = DateTime(2026, 3, 30);
     expect(calendarDaysBetween(from, to), 7);
     expect(calendarDaysBetween(DateTime(2026), DateTime(2027)), 365);
+  });
+  group('permission after a denial', () {
+    late _FakeAndroid android;
+    late Reminders app; // plans from the calendars, so it asks
+
+    setUp(() {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      android = _FakeAndroid();
+      FlutterLocalNotificationsPlatform.instance = android;
+      SharedPreferences.setMockInitialValues({'reminders_from_app_device': true});
+      // events: null is the app's own path (the one that asks); reading the
+      // calendars fails here, which only ends that plan after the asking.
+      app = Reminders.withSources(delivery: d, events: null);
+    });
+
+    tearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    bool denied() => ProblemCenter.instance.active.any((p) => p.id == 'reminders-permission');
+
+    test('the first plan asks once and is told no; later plans only look', () async {
+      await app.reschedule();
+      expect(android.requests, 1);
+      expect(android.looks, 0);
+      expect(denied(), isTrue);
+      for (var i = 0; i < 4; i++) {
+        await app.reschedule(); // hourly ticks and event changes
+      }
+      expect(android.requests, 1, reason: 'asking again may pop the system dialog');
+      expect(android.looks, 4);
+      expect(denied(), isTrue);
+    });
+
+    test('allowed later in the system settings clears the problem', () async {
+      await app.reschedule();
+      expect(denied(), isTrue);
+      android.allowed = true;
+      await app.reschedule();
+      expect(android.requests, 1);
+      expect(denied(), isFalse);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getBool('reminder_permission_denied'), isFalse);
+      // Allowed now: it is not looked at again.
+      final looks = android.looks;
+      await app.reschedule();
+      expect(android.looks, looks);
+    });
+
+    test('turning reminders on and the test reminder still ask', () async {
+      await app.reschedule();
+      expect(android.requests, 1);
+      await app.setFromApp('device', true);
+      expect(android.requests, 2);
+      expect(await app.sendTest(), isFalse); // still denied
+      expect(android.requests, 3);
+      android.allowed = true;
+      expect(await app.sendTest(), isTrue);
+      expect(android.requests, 4);
+      expect(denied(), isFalse);
+    });
   });
 }

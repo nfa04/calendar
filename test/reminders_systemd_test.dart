@@ -44,4 +44,43 @@ void main() {
     await Process.run('systemctl', ['--user', 'stop', 'nfa04-calendar-reminder-*.service']);
     await dir.delete(recursive: true);
   }, skip: !run, timeout: const Timeout(Duration(seconds: 30)));
+  // SystemdScheduler runs systemctl and systemd-run directly (there is no
+  // command runner to fake), so like the tests above this one uses real
+  // timers, set far ahead so nothing is shown, and removes its own.
+  test('addAll starts only what is missing and never stops a unit', () async {
+    final dir = await Directory.systemTemp.createTemp('reminders');
+    final s = SystemdScheduler.at(dir);
+    Future<Set<String>> timers() async {
+      final r = await Process.run('systemctl', [
+        '--user', 'list-units', '--all', '--plain', '--no-legend', '--type=timer',
+        'nfa04-calendar-reminder-424*',
+      ]);
+      return {
+        for (final l in (r.stdout as String).split('\n'))
+          if (l.trim().isNotEmpty) l.trim().split(RegExp(r'\s+')).first,
+      };
+    }
+
+    final at = DateTime.now().add(const Duration(days: 2));
+    DueReminder make(int id) =>
+        DueReminder(id: id, at: at, title: 'Add test $id', body: 'never shown', day: at);
+    final a = make(4245), b = make(4246), c = make(4247);
+    try {
+      await s.replaceAll([a, b]);
+      final before = await timers();
+      expect(before, hasLength(2));
+      // [b] exists, [a] is not in the list (a calendar that failed to read),
+      // [c] is new.
+      await s.addAll([b, c]);
+      final after = await timers();
+      expect(after, hasLength(3));
+      expect(after, containsAll(before), reason: 'nothing existing is stopped');
+      // The same list again makes no duplicates.
+      await s.addAll([b, c]);
+      expect(await timers(), after);
+    } finally {
+      await Process.run('systemctl', ['--user', 'stop', 'nfa04-calendar-reminder-424*.timer']);
+      await dir.delete(recursive: true);
+    }
+  }, skip: !run, timeout: const Timeout(Duration(seconds: 30)));
 }
