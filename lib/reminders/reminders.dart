@@ -49,7 +49,8 @@ class ReminderSource {
 class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   Reminders._()
       : events = null,
-        readFailed = null;
+        readFailed = null,
+        inAppRead = null;
   static final Reminders instance = Reminders._();
 
   /// For tests: [delivery] and [events] (with the calendars) in place of
@@ -60,6 +61,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     required this.events,
     this.debounce = const Duration(seconds: 2),
     this.readFailed,
+    this.inAppRead,
   }) {
     _delivery = delivery;
     _setUp = Future.value(delivery);
@@ -74,6 +76,12 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   /// standing in (see [CalendarService.readEvents]).
   @visibleForTesting
   final bool Function()? readFailed;
+
+  /// For tests: in place of the calendars read in the app, after the
+  /// permission was asked for (unlike [events], which skips the asking).
+  @visibleForTesting
+  final Future<(List<CalendarEvent>, List<CalendarInfo>, bool)> Function(
+      DateTime from, DateTime to)? inAppRead;
 
   /// How long [changed] waits for more changes before planning.
   Duration debounce = const Duration(seconds: 2);
@@ -229,7 +237,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         // The web may only ask from a tap: there the settings ask.
         if (!kIsWeb) await _askOnce();
-        read = await _readInApp(from, to);
+        read = await (inAppRead ?? _readInApp)(from, to);
       }
       final (all, calendars, partial) = read;
       final mine = <String, bool>{};

@@ -189,15 +189,21 @@ void main() {
   group('permission after a denial', () {
     late _FakeAndroid android;
     late Reminders app; // plans from the calendars, so it asks
+    var device = <CalendarEvent>[];
 
     setUp(() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       android = _FakeAndroid();
       FlutterLocalNotificationsPlatform.instance = android;
       SharedPreferences.setMockInitialValues({'reminders_from_app_device': true});
-      // events: null is the app's own path (the one that asks); reading the
-      // calendars fails here, which only ends that plan after the asking.
-      app = Reminders.withSources(delivery: d, events: null);
+      device = [];
+      // events: null is the app's own path (the one that asks); only the
+      // read of the calendars after the asking is replaced.
+      app = Reminders.withSources(
+        delivery: d,
+        events: null,
+        inAppRead: (_, _) async => (device, <CalendarInfo>[], false),
+      );
     });
 
     tearDown(() {
@@ -220,12 +226,29 @@ void main() {
     });
 
     test('allowed later in the system settings clears the problem', () async {
+      final start = DateTime.now().add(const Duration(days: 1));
+      device = [
+        CalendarEvent(
+          id: 'tea',
+          calendarId: 'device:1',
+          title: 'Tea',
+          start: start,
+          end: start.add(const Duration(hours: 1)),
+          extras: const EventExtras(reminders: [Duration(minutes: 10)]),
+        ),
+      ];
       await app.reschedule();
       expect(denied(), isTrue);
+      // The plan is still handed over while denied (the system just doesn't
+      // show it); what must not happen is a reminder shown by this app.
+      expect(d.shown, isEmpty);
+      d.waiting = [];
       android.allowed = true;
       await app.reschedule();
       expect(android.requests, 1);
       expect(denied(), isFalse);
+      expect(d.waiting, hasLength(1), reason: 'planned again once allowed');
+      expect(d.waiting.single.at, start.subtract(const Duration(minutes: 10)));
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('reminder_permission_denied'), isFalse);
       // Allowed now: it is not looked at again.

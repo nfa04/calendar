@@ -10,6 +10,9 @@ import 'delivery.dart';
 import 'plan.dart';
 import 'reminders.dart';
 
+/// Runs [exe] with [args] and gives its result, like [Process.run].
+typedef CommandRunner = Future<ProcessResult> Function(String exe, List<String> args);
+
 /// Linux: each reminder is a transient systemd user timer that runs
 /// `notify-send` at its time, so reminders come with the app closed (until
 /// the session ends; what was lost then is caught up on the next start).
@@ -21,14 +24,18 @@ import 'reminders.dart';
 /// a tapped reminder starts the app (or shows the running one, which is
 /// single-instance) with `--open-day=` its day.
 class SystemdScheduler implements ReminderDelivery {
-  SystemdScheduler._(this._markers, this._app, this._onTap);
+  SystemdScheduler._(this._markers, this._app, this._onTap, [CommandRunner? run])
+      : _run = run ?? Process.run;
 
   /// For tests: markers kept in [markers]; a tap runs [app] (none: taps do
-  /// nothing).
+  /// nothing). [run] stands in for [Process.run], to fake systemd.
   @visibleForTesting
   SystemdScheduler.at(Directory markers,
-      {String? app, void Function(String? payload)? onTap})
-      : this._(markers, app, onTap);
+      {String? app, void Function(String? payload)? onTap, CommandRunner? run})
+      : this._(markers, app, onTap, run);
+
+  /// Runs a command to its end (what [Process.run] does).
+  final CommandRunner _run;
 
   static const _prefix = 'nfa04-calendar-reminder-';
   final Directory _markers;
@@ -96,7 +103,7 @@ class SystemdScheduler implements ReminderDelivery {
   Future<void> show(DueReminder r) async {
     await File(p.join(_markers.path, '${r.id}')).create();
     if (_app == null) {
-      final done = await Process.run('notify-send', _notifyArgs(r));
+      final done = await _run('notify-send', _notifyArgs(r));
       if (done.exitCode != 0) throw StateError('notify-send: ${done.stderr}');
       return;
     }
@@ -139,7 +146,7 @@ class SystemdScheduler implements ReminderDelivery {
             marker, _openAction, app, Reminders.openDayArgument + r.payload,
             ..._notifyArgs(r),
           ];
-    final result = await Process.run('systemd-run', [
+    final result = await _run('systemd-run', [
       '--user',
       '--quiet',
       '--collect',
@@ -178,7 +185,7 @@ if [ "$(notify-send "$action" "$@")" = default ]; then exec "$app" "$day"; fi
       .replaceAll(r'$', r'$$');
 
   Future<Set<String>> _units() async {
-    final r = await Process.run('systemctl', [
+    final r = await _run('systemctl', [
       '--user', 'list-units', '--all', '--plain', '--no-legend', '--type=timer',
       '$_prefix*',
     ]);
@@ -192,7 +199,7 @@ if [ "$(notify-send "$action" "$@")" = default ]; then exec "$app" "$day"; fi
 
   Future<void> _stop(Iterable<String> units) async {
     if (units.isEmpty) return;
-    await Process.run('systemctl', ['--user', 'stop', for (final u in units) '$u.timer']);
+    await _run('systemctl', ['--user', 'stop', for (final u in units) '$u.timer']);
   }
 
   /// Markers older than two days are no longer needed.
