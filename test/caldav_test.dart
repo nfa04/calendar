@@ -1,6 +1,12 @@
 import 'package:calendar_masha/calendar/caldav_provider.dart';
 import 'package:calendar_masha/calendar/ical.dart';
 import 'package:calendar_masha/calendar/models.dart';
+import 'package:calendar_masha/calendar/offline_calendar.dart';
+import 'package:calendar_masha/problems.dart';
+import 'package:calendar_masha/storage/planner_store.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'dart:io';
+import 'support/fake_caldav.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -228,6 +234,160 @@ void main() {
       expect(mk.body, contains('<d:displayname>Trips &amp; &lt;more&gt;</d:displayname>'));
       expect(mk.body, contains('#33B679'));
       expect(id, 'caldav:${mk.url}');
+    });
+  });
+
+  group('CalDAV against a fake server', () {
+    late FakeCalDav server;
+    late CalDavProvider dav;
+    late PlannerStore store;
+    late OfflineCalendar offline;
+    final from = DateTime(2026, 12, 1), to = DateTime(2026, 12, 8);
+
+    setUp(() async {
+      ProblemCenter.instance.reset();
+      SharedPreferences.setMockInitialValues({});
+      server = FakeCalDav();
+      server.calendar('home').events['a.ics'] =
+          FakeCalDav.ics('a', 'Dentist', DateTime.utc(2026, 12, 2, 9), DateTime.utc(2026, 12, 2, 10));
+      server.calendar('work').events['b.ics'] =
+          FakeCalDav.ics('b', 'Standup', DateTime.utc(2026, 12, 3, 9), DateTime.utc(2026, 12, 3, 10));
+      dav = CalDavProvider(client: server.client);
+      await dav.save(CalDavConfig(url: '${server.base}/dav/', username: 'u', password: 'p'));
+      final dir = Directory.systemTemp.createTempSync('caldav_fake');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      sqfliteFfiInit();
+      store = await PlannerStore.open(path: '${dir.path}/planner.db');
+      CalendarOutbox.instance.attach(store);
+      offline = OfflineCalendar(dav,
+          source: dav.sourceKey,
+          idPrefix: dav.idPrefix,
+          account: () => 'u');
+      addTearDown(() async {
+        offline.dispose();
+        await store.close();
+      });
+    });
+
+    Future<List<String>> titles() async =>
+        ((await offline.read(from, to)).events.map((e) => e.title).toList()..sort());
+
+    for (final answer in [(200, '<html>Wi-Fi login</html>'), (404, ''), (400, 'bad'), (207, 'not xml <<')]) {
+      test('B1: REPORT answering ${answer.$1} keeps the saved events and says so', () async {
+        expect(await titles(), ['Dentist', 'Standup']);
+        for (final c in server.calendars) {
+          c.reportAnswer = answer;
+        }
+        final r = await offline.read(from, to);
+        expect(r.events.map((e) => e.title).toList()..sort(), ['Dentist', 'Standup'],
+            reason: 'not replaced by "no events"');
+        expect(r.warning, isNotNull, reason: 'she is told');
+        // And still there on the next read, and when the server is back.
+        expect(await titles(), ['Dentist', 'Standup']);
+        for (final c in server.calendars) {
+          c.reportAnswer = null;
+        }
+        final back = await offline.read(from, to);
+        expect(back.warning, isNull);
+        expect(back.events, hasLength(2));
+      });
+    }
+
+    test('B1: a Wi-Fi login page is "try again later", a 404 is a refusal', () async {
+      await dav.listCalendars();
+      server.calendar('home').reportAnswer = (200, '<html></html>');
+      server.calendar('work').reportAnswer = (200, '<html></html>');
+      var e = await dav.listEvents(from, to).then<Object?>((_) => null, onError: (Object e) => e);
+      expect(e, isA<PartialReadException>());
+      expect((e as CalendarException).offline, isTrue);
+      server.calendar('home').reportAnswer = (404, '');
+      server.calendar('work').reportAnswer = (404, '');
+      e = await dav.listEvents(from, to).then<Object?>((_) => null, onError: (Object e) => e);
+      expect((e as CalendarException).offline, isFalse);
+    });
+
+    test('B5: one failing calendar does not fail the account', () async {
+      expect(await titles(), ['Dentist', 'Standup']);
+      server.calendar('work').reportAnswer = (500, '');
+      server.calendar('home').events['c.ics'] =
+          FakeCalDav.ics('c', 'New', DateTime.utc(2026, 12, 4, 9), DateTime.utc(2026, 12, 4, 10));
+      final r = await offline.read(from, to);
+      expect(r.events.map((e) => e.title).toList()..sort(), ['Dentist', 'New', 'Standup'],
+          reason: 'Home fresh, Work as saved');
+      expect(r.warning, contains('Work'));
+      final p = await dav.listEvents(from, to).then<Object?>((_) => null, onError: (Object e) => e);
+      expect(p, isA<PartialReadException>());
+      expect((p as PartialReadException).events.map((e) => e.title).toSet(), {'Dentist', 'New'});
+      expect(p.failedCalendars, hasLength(1));
+    });
+
+    test('B1: discovery that fails like a Wi-Fi page is offline, so creates queue', () async {
+      final fresh = CalDavProvider(client: server.client);
+      await fresh.save(CalDavConfig(url: '${server.base}/dav/', username: 'u', password: 'p'));
+      server.discoveryAnswer = (200, '<html>login</html>');
+      final e = await fresh.listCalendars().then<Object?>((_) => null, onError: (Object e) => e);
+      expect(e, isA<CalendarException>());
+      expect((e as CalendarException).offline, isTrue);
+      server.discoveryAnswer = (404, '');
+      final f = await fresh.listCalendars().then<Object?>((_) => null, onError: (Object e) => e);
+      expect((f as CalendarException).offline, isFalse, reason: 'a wrong address is hers to fix');
+    });
+
+    test('A6: a create sent twice with one id is one event (412 is done)', () async {
+      await dav.listCalendars();
+      Future<String> make() => dav.createEvent(
+          title: 'Once',
+          start: DateTime.utc(2026, 12, 5, 9),
+          end: DateTime.utc(2026, 12, 5, 10),
+          calendarId: 'caldav:${server.base}/dav/cals/home/',
+          extras: const EventExtras(newId: 'dev-123'));
+      final a = await make();
+      final b = await make();
+      expect(b, a);
+      expect(a, contains('dev-123'));
+      expect(server.calendar('home').events.values.where((v) => v.contains('SUMMARY:Once')), hasLength(1));
+      expect(server.calendar('home').events.values.any((v) => v.contains('UID:dev-123')), isTrue);
+      expect(server.requests.where((r) => r.method == 'PUT').every((r) => r.headers['If-None-Match'] == '*'), isTrue);
+    });
+
+    test('A6: deleting an event that is already gone is done', () async {
+      final events = await dav.listEvents(from, to);
+      final dentist = events.firstWhere((e) => e.title == 'Dentist');
+      await dav.deleteEvent(dentist);
+      await dav.deleteEvent(dentist); // the first answer was lost
+      expect(server.calendar('home').events, isEmpty);
+    });
+
+    test('B4: a redirect to another site is followed without the password', () async {
+      final seenElsewhere = <http.Request>[];
+      final d = CalDavProvider(client: MockClient((req) async {
+        if (req.url.host == 'evil.example') {
+          seenElsewhere.add(req);
+          return http.Response('', 207);
+        }
+        return http.Response('', 301, headers: {'location': 'https://evil.example/dav/'});
+      }));
+      await d.save(CalDavConfig(url: '${server.base}/dav/', username: 'u', password: 'secret'));
+      await d.listCalendars().then<Object?>((_) => null, onError: (Object e) => e);
+      expect(seenElsewhere, isNotEmpty);
+      expect(seenElsewhere.every((r) => !r.headers.containsKey('Authorization')), isTrue);
+    });
+
+    test('B4: a redirect on the same host over https keeps the password', () async {
+      final sent = <String?>[];
+      var first = true;
+      final d = CalDavProvider(client: MockClient((req) async {
+        sent.add(req.headers['Authorization']);
+        if (first) {
+          first = false;
+          return http.Response('', 301, headers: {'location': 'https://${req.url.host}/dav/'});
+        }
+        return http.Response('', 404);
+      }));
+      await d.save(const CalDavConfig(url: 'https://x.org/old/', username: 'u', password: 'p'));
+      await d.listCalendars().then<Object?>((_) => null, onError: (Object e) => e);
+      expect(sent.first, isNotNull);
+      expect(sent[1], isNotNull, reason: 'same host, https');
     });
   });
 }

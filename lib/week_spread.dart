@@ -18,7 +18,9 @@ import 'package:flutter_contacts/flutter_contacts.dart' as contacts;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'calendar/accounts.dart';
+import 'problems.dart';
+import 'signed_out_banner.dart';
+import 'status_line.dart';
 import 'calendar/calendar_service.dart';
 import 'calendar/offline_calendar.dart';
 import 'l10n.dart';
@@ -160,6 +162,94 @@ Future<int?> _pickDayColor(BuildContext context, DateTime date, int? current) {
 DateTime _mondayOf(DateTime d) =>
     DateTime(d.year, d.month, d.day - (d.weekday - DateTime.monday));
 
+/// The sync button: a failed sync is shown (a tooltip can't be hovered on an
+/// iPad), then it tries again.
+void _syncPressed(BuildContext context, String? error, VoidCallback sync) {
+  if (error != null) {
+    if (ProblemCenter.instance.active.any((p) => p.source == 'sync')) {
+      showProblemDetails(context);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(error),
+        duration: const Duration(seconds: 10),
+      ));
+    }
+  }
+  sync();
+}
+
+/// Runs a save from a place with no editor open; says so when it fails.
+Future<void> _saveShowingErrors(
+    BuildContext context, Future<void> Function() save) async {
+  try {
+    await save();
+  } catch (err) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(tr('Could not change event: {error}', {'error': err})),
+      duration: const Duration(seconds: 10),
+      action: SnackBarAction(
+          label: tr('Try again'), onPressed: () => _saveShowingErrors(context, save)),
+    ));
+  }
+}
+
+/// The events of each day from [first] on, for [days] days (see
+/// [_WeekPlannerScreenState._groupByDay]). [days] is a count of calendar
+/// days (use [calendarDaysBetween]).
+@visibleForTesting
+Map<String, List<CalendarEvent>> groupEventsByDay(
+  DateTime first,
+  int days,
+  List<CalendarEvent> events,
+) {
+  final midnights = [
+    for (var i = 0; i <= days; i++)
+      DateTime(first.year, first.month, first.day + i),
+  ];
+  final at = [for (final m in midnights) m.microsecondsSinceEpoch];
+  // The first midnight later than [t] (or, with [orEqual], not earlier).
+  int firstAfter(int t, {bool orEqual = false}) {
+    var lo = 0, hi = at.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (at[mid] > t || orEqual && at[mid] == t) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return lo;
+  }
+
+  final byDay = [for (var i = 0; i < days; i++) <CalendarEvent>[]];
+  for (final e in events) {
+    final s = e.start.microsecondsSinceEpoch;
+    final f = e.end.microsecondsSinceEpoch;
+    // Day i overlaps when it ends after the start (s < at[i + 1]) and
+    // begins before the end (at[i] < f).
+    final from = math.max(firstAfter(s) - 1, 0);
+    final to = math.min(firstAfter(f, orEqual: true), days);
+    for (var i = from; i < to; i++) {
+      byDay[i].add(e);
+    }
+    if (s == f) {
+      final i = firstAfter(s, orEqual: true);
+      if (i < days && e.start == midnights[i] && e.end == midnights[i]) {
+        byDay[i].add(e);
+      }
+    }
+  }
+  return {
+    for (var i = 0; i < days; i++)
+      _key(midnights[i]): byDay[i]
+        ..sort((a, b) {
+          if (a.isAllDay != b.isAllDay) return a.isAllDay ? -1 : 1;
+          return a.start.compareTo(b.start);
+        }),
+  };
+}
+
 /// Tells events apart, occurrences of a repeating one included.
 String _eventKey(CalendarEvent e) =>
     '${e.id}@${e.start.millisecondsSinceEpoch}';
@@ -190,8 +280,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   _ViewMode _mode = _ViewMode.week;
   // The month layout: the top-bar button and settings change the same one.
   bool get _monthGrid => EffectsSettings.instance.monthGrid;
-  late DateTime _monday = _mondayOf(DateTime.now());
-  late DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
+  late DateTime _monday = _mondayOf(AppClock.now());
+  late DateTime _month = DateTime(AppClock.now().year, AppClock.now().month);
 
   final _calendar = CalendarService.instance;
   // Can change at runtime when a CalDAV account is added in settings.
@@ -201,7 +291,6 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   bool _hasAccess = false;
   Map<String, List<CalendarEvent>> _events = {};
   int _loadId = 0;
-  String? _lastReported;
 
   /// Bumped whenever the pages may look different, so the page swiper builds
   /// them anew; not by a swipe to the next page, which only moves the open
@@ -234,7 +323,17 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     super.reassemble();
     _pagesChanged = true;
   }
-  bool _askedToSignIn = false;
+
+  // An account that was signed out is signed in again (or removed): read the
+  // calendar anew, which also sends what was made while it waited. (The
+  // notice itself follows the accounts on its own, see SignedOutBanner.)
+  bool _wasSignedOut = false;
+  void _accountsChanged() {
+    final now = _calendar.needsSignIn;
+    final back = _wasSignedOut && !now;
+    _wasSignedOut = now;
+    if (back && mounted) _loadEvents();
+  }
 
   late final AnimationController _turnCtl = AnimationController(
     vsync: this,
@@ -252,6 +351,10 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_onKey);
+    _wasSignedOut = _calendar.needsSignIn;
+    ProblemCenter.instance.retryCalendar = _retryNow;
+    _scheduleMidnight();
+    _calendar.accounts.addListener(_accountsChanged);
     // No permission prompt here: the welcome asks when the device calendar
     // is chosen, and "Connect calendar" is always in the header.
     _loadEvents(saved: true);
@@ -294,9 +397,6 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   void _outboxSent() {
     if (!mounted) return;
     _loadEvents();
-    for (final f in CalendarOutbox.instance.takeFailures()) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(f)));
-    }
   }
 
   /// Runs a calendar change and says so when it could only be saved on the
@@ -328,6 +428,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_onKey);
+    _calendar.accounts.removeListener(_accountsChanged);
     EffectsSettings.instance.removeListener(_effectsChanged);
     SyncEngine.instance.applied.removeListener(_synced);
     CalendarOutbox.instance.sent.removeListener(_outboxSent);
@@ -335,6 +436,11 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     _detailsOpen.removeListener(_reminderOpened);
     _soon?.cancel();
     _refresh?.cancel();
+    _retryTimer?.cancel();
+    _midnight?.cancel();
+    if (ProblemCenter.instance.retryCalendar == _retryNow) {
+      ProblemCenter.instance.retryCalendar = null;
+    }
     _turnCtl.dispose();
     _titleFade.dispose();
     super.dispose();
@@ -344,6 +450,9 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Pick up edits made in the system calendar app.
     if (state == AppLifecycleState.resumed) {
+      _dayChanged();
+      _scheduleMidnight();
+      _failedReads = 0;
       _loadEvents();
       SyncEngine.instance.syncNow();
     }
@@ -377,25 +486,21 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
       _slides
           ? (
               DateTime(_month.year, _month.month - _reach),
-              DateTime(
-                _month.year,
-                _month.month + _reach + 1,
-              ).difference(DateTime(_month.year, _month.month - _reach)).inDays,
+              calendarDaysBetween(
+                DateTime(_month.year, _month.month - _reach),
+                DateTime(_month.year, _month.month + _reach + 1),
+              ),
             )
           : (_month, DateTime(_month.year, _month.month + 1, 0).day),
     _ViewMode.year =>
       _slides
           ? (
               DateTime(_month.year - 1),
-              DateTime(_month.year + 2)
-                  .difference(DateTime(_month.year - 1))
-                  .inDays,
+              calendarDaysBetween(DateTime(_month.year - 1), DateTime(_month.year + 2)),
             )
           : (
               DateTime(_month.year),
-              DateTime(_month.year + 1)
-                  .difference(DateTime(_month.year))
-                  .inDays,
+              calendarDaysBetween(DateTime(_month.year), DateTime(_month.year + 1)),
             ),
   };
 
@@ -436,35 +541,15 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
       if (!mounted || id != _loadId) return; // superseded by a newer load
       final events = read.events;
       final problem = read.problem;
-      // Signed out of Google in the browser: ask to sign in again. That
-      // leaves the app for Google's page, so only on a tap: the message
-      // carries the button.
-      final signedOut = CalendarAccounts.instance.slots
-          .any((a) => a.google?.needsSignIn ?? false);
-      if (!signedOut) {
-        _askedToSignIn = false;
-      } else if (!_askedToSignIn && !requestAccess) {
-        _askedToSignIn = true;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(tr('You were signed out of Google.')),
-            duration: const Duration(seconds: 30),
-            action: SnackBarAction(
-              label: tr('Sign in'),
-              onPressed: () => _loadEvents(requestAccess: true),
-            ),
-          ),
-        );
-      }
-      // Once per problem, not on every swipe while it lasts.
-      if (problem == null) _lastReported = null;
-      if (problem != null && problem != _lastReported) {
-        _lastReported = problem;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(tr('Calendar problem: {error}', {'error': problem})),
-          ),
-        );
+      if (problem == null) {
+        _readWorked();
+      } else {
+        _readFailed(Problem(
+          id: 'calendar-read',
+          source: 'calendar',
+          message: tr('Calendar problem: {error}', {'error': problem}),
+          detail: problem,
+        ));
       }
       final grouped = _groupByDay(first, days, events);
       // Nothing new (the usual case after a swipe): leave the pages alone
@@ -476,7 +561,82 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
       });
     } catch (e) {
       debugPrint('Failed to load calendar events: $e');
+      // The events already on the page stay; she is told it is out of date.
+      if (mounted && id == _loadId) {
+        _readFailed(Problem(
+          id: 'calendar-read',
+          source: 'calendar',
+          message: tr('The calendar could not be read. Showing the events saved on this device.'),
+          detail: '$e',
+        ));
+      }
     }
+  }
+
+  // After a failed read: tried again soon, then less and less often, until
+  // the 5-minute timer is all that is left.
+  static const _backoff = [
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+    Duration(seconds: 60),
+    Duration(seconds: 120),
+  ];
+  int _failedReads = 0;
+  Timer? _retryTimer;
+
+  void _readWorked() {
+    _failedReads = 0;
+    _retryTimer?.cancel();
+    ProblemCenter.instance.clear('calendar-read');
+  }
+
+  void _readFailed(Problem p) {
+    ProblemCenter.instance.report(p);
+    if (_failedReads < _backoff.length) {
+      _retryTimer?.cancel();
+      _retryTimer = Timer(_backoff[_failedReads], () {
+        if (mounted) _loadEvents();
+      });
+    }
+    _failedReads++;
+  }
+
+  /// The button on a calendar problem.
+  Future<void> _retryNow() async {
+    _failedReads = 0;
+    await _loadEvents();
+  }
+
+  // --- "Today" moves on while the app stays open -------------------------------
+  Timer? _midnight;
+  late DateTime _today = _dateOnly(AppClock.now());
+  static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  void _scheduleMidnight() {
+    _midnight?.cancel();
+    final now = AppClock.now();
+    final next = DateTime(now.year, now.month, now.day + 1);
+    // A little after midnight, so the clock has certainly moved on.
+    _midnight = Timer(next.difference(now) + const Duration(seconds: 1), () {
+      _dayChanged();
+      _scheduleMidnight();
+    });
+  }
+
+  /// A new day has begun (or the app is back after one): move "this week"
+  /// along if she was on it, and let the today marker follow.
+  void _dayChanged() {
+    if (!mounted) return;
+    final now = _dateOnly(AppClock.now());
+    if (now == _today) return;
+    final wasThisWeek = _monday == _mondayOf(_today);
+    final wasThisMonth = _month == DateTime(_today.year, _today.month);
+    _today = now;
+    setState(() {
+      if (wasThisWeek) _monday = _mondayOf(now);
+      if (wasThisMonth) _month = DateTime(now.year, now.month);
+    });
+    _loadEvents();
   }
 
   /// Whether every day in [fresh] already shows just these events.
@@ -518,53 +678,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     DateTime first,
     int days,
     List<CalendarEvent> events,
-  ) {
-    final midnights = [
-      for (var i = 0; i <= days; i++)
-        DateTime(first.year, first.month, first.day + i),
-    ];
-    final at = [for (final m in midnights) m.microsecondsSinceEpoch];
-    // The first midnight later than [t] (or, with [orEqual], not earlier).
-    int firstAfter(int t, {bool orEqual = false}) {
-      var lo = 0, hi = at.length;
-      while (lo < hi) {
-        final mid = (lo + hi) >> 1;
-        if (at[mid] > t || orEqual && at[mid] == t) {
-          hi = mid;
-        } else {
-          lo = mid + 1;
-        }
-      }
-      return lo;
-    }
-
-    final byDay = [for (var i = 0; i < days; i++) <CalendarEvent>[]];
-    for (final e in events) {
-      final s = e.start.microsecondsSinceEpoch;
-      final f = e.end.microsecondsSinceEpoch;
-      // Day i overlaps when it ends after the start (s < at[i + 1]) and
-      // begins before the end (at[i] < f).
-      final from = math.max(firstAfter(s) - 1, 0);
-      final to = math.min(firstAfter(f, orEqual: true), days);
-      for (var i = from; i < to; i++) {
-        byDay[i].add(e);
-      }
-      if (s == f) {
-        final i = firstAfter(s, orEqual: true);
-        if (i < days && e.start == midnights[i] && e.end == midnights[i]) {
-          byDay[i].add(e);
-        }
-      }
-    }
-    return {
-      for (var i = 0; i < days; i++)
-        _key(midnights[i]): byDay[i]
-          ..sort((a, b) {
-            if (a.isAllDay != b.isAllDay) return a.isAllDay ? -1 : 1;
-            return a.start.compareTo(b.start);
-          }),
-    };
-  }
+  ) =>
+      groupEventsByDay(first, days, events);
 
   /// Notes, keyed by date ('yyyy-mm-dd'), 'notes-' + the week's Monday date,
   /// or 'month-' + the month's first day. Persisted via [PlannerStore].
@@ -702,40 +817,50 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
       draft: event,
     );
     if (result == null || !mounted) return;
-    await _applyEdit(event, result);
+    await _applyEditShowingErrors(event, result);
+  }
+
+  /// [_applyEdit] for callers with no editor of their own to keep open: a
+  /// failure is said at once, with "Try again" that sends the same edit
+  /// (all its fields are kept in [result]).
+  Future<void> _applyEditShowingErrors(CalendarEvent event, EventEdit result) async {
+    try {
+      await _applyEdit(event, result);
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(tr('Could not change event: {error}', {'error': err})),
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(
+              label: tr('Try again'),
+              onPressed: () => _applyEditShowingErrors(event, result)),
+        ),
+      );
+    }
   }
 
   /// Saves [result] (from the details sheet or an edited line) to [event].
+  /// Throws when it can't: the editor that asked keeps what she typed and
+  /// offers to try again.
   Future<void> _applyEdit(CalendarEvent event, EventEdit result) async {
-    try {
-      await _queuedNote(
-        () => result.delete
-            ? _calendar.deleteEvent(event)
-            : _calendar.updateEvent(
-                event,
-                title: result.title,
-                start: result.start,
-                end: result.end,
-                isAllDay: result.isAllDay,
-                description: result.description,
-                location: result.location,
-                attendees: result.attendees,
-                extras: result.extras,
-              ),
-      );
-      await _loadEvents();
-      _reloadSoon();
-    } catch (err) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              tr('Could not change event: {error}', {'error': err}),
+    await _queuedNote(
+      () => result.delete
+          ? _calendar.deleteEvent(event)
+          : _calendar.updateEvent(
+              event,
+              title: result.title,
+              start: result.start,
+              end: result.end,
+              isAllDay: result.isAllDay,
+              description: result.description,
+              location: result.location,
+              attendees: result.attendees,
+              extras: result.extras,
             ),
-          ),
-        );
-      }
-    }
+    );
+    await _loadEvents();
+    _reloadSoon();
   }
 
   Future<void> _openSettings() async {
@@ -884,7 +1009,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     if (thursday.year == month.year && thursday.month == month.month) {
       return _monday;
     }
-    final now = DateTime.now();
+    final now = AppClock.now();
     final inMonth = now.year == month.year && now.month == month.month;
     return _mondayOf(inMonth ? now : month);
   }
@@ -1078,12 +1203,12 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
 
   /// Not offered in the notes, whose pages have no date.
   void _goToToday() {
-    if (_mode == _ViewMode.month) return _setMonth(DateTime.now());
+    if (_mode == _ViewMode.month) return _setMonth(AppClock.now());
     if (_mode == _ViewMode.year) {
-      _month = DateTime(DateTime.now().year, DateTime.now().month);
-      return _setYear(DateTime.now().year);
+      _month = DateTime(AppClock.now().year, AppClock.now().month);
+      return _setYear(AppClock.now().year);
     }
-    final now = DateTime.now();
+    final now = AppClock.now();
     if (_phone) {
       _setWeek(_mondayOf(now));
     } else {
@@ -1214,7 +1339,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
         events: _events[_key(date)] ?? const [],
         title: dayNames[i],
         dateLabel: '${date.day}',
-        isToday: _key(date) == _key(DateTime.now()),
+        isToday: _key(date) == _key(AppClock.now()),
         isWeekend: i >= 5,
         color: _dayColors[_key(date)],
         onStyle: () => _styleDay(date),
@@ -1344,6 +1469,8 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
                       ? const _InkToolbar()
                       : const SizedBox(width: double.infinity),
                 ),
+                const SignedOutBanner(),
+                const StatusLine(),
                 const SizedBox(height: 12),
                 Expanded(
                   child: ListenableBuilder(
@@ -1604,7 +1731,9 @@ class _MenuDrawer extends StatelessWidget {
                                       ? Theme.of(context).colorScheme.error
                                       : _inkColor,
                                 ),
-                          onPressed: sync.running ? null : a.onSync,
+                          onPressed: sync.running
+                              ? null
+                              : () => _syncPressed(context, sync.error, a.onSync),
                         );
                       },
                     ),
@@ -1796,7 +1925,9 @@ class _Header extends StatelessWidget {
               return IconButton(
                 tooltip: sync.error ?? tr('Sync now'),
                 visualDensity: VisualDensity.compact,
-                onPressed: sync.running ? null : onSync,
+                onPressed: sync.running
+                    ? null
+                    : () => _syncPressed(context, sync.error, onSync),
                 icon: sync.running
                     ? SizedBox(
                         width: 18,
@@ -2941,9 +3072,9 @@ class _SectionView extends StatelessWidget {
                                                 : () => _editPeopleOf(
                                                     context,
                                                     e,
-                                                    (x) => section.onEventSave!(
-                                                      e,
-                                                      x,
+                                                    (x) => _saveShowingErrors(
+                                                      context,
+                                                      () => section.onEventSave!(e, x),
                                                     ),
                                                   ),
                                           ),
@@ -3170,7 +3301,7 @@ class _EventLineState extends State<_EventLine> {
                   TextSpan(
                     children: [
                       TextSpan(
-                        text: e.title.isEmpty ? tr('(No title)') : e.title,
+                        text: e.title.trim().isEmpty ? tr('(No title)') : e.title,
                       ),
                       if (people.isNotEmpty)
                         TextSpan(
@@ -3192,10 +3323,13 @@ class _EventLineState extends State<_EventLine> {
               if (widget.moreAfter case final n?)
                 InkWell(
                   onTap: widget.onMoreTap,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  // At least 44 wide to hit with a finger; as tall as the line
+                  // (a taller one would push the ruled lines apart).
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 44),
                     child: Text(
                       n > 0 ? '+$n' : '+',
+                      textAlign: TextAlign.center,
                       strutStyle: _lineStrut(line),
                       style: TextStyle(fontSize: 12, color: _mutedColor),
                     ),
@@ -3412,7 +3546,7 @@ class _DayRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isToday = _key(date) == _key(DateTime.now());
+    final isToday = _key(date) == _key(AppClock.now());
     final isWeekend = date.weekday >= DateTime.saturday;
     final textColor = isWeekend ? _mutedColor : _inkColor;
     final startsWeek = date.weekday == DateTime.monday && date.day != 1;
@@ -3494,7 +3628,7 @@ class _DayRow extends StatelessWidget {
                                 ),
                               ),
                               TextSpan(
-                                text: events[i].title.isEmpty
+                                text: events[i].title.trim().isEmpty
                                     ? tr('(No title)')
                                     : events[i].title,
                               ),

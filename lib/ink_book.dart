@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show base64;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -7,6 +8,7 @@ import 'package:pen_ink/pen_ink.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'storage/planner_store.dart';
+import 'sync/save_guard.dart';
 import 'sync/sync_engine.dart';
 import 'theme_settings.dart';
 
@@ -270,9 +272,14 @@ class InkBook {
 
   Future<void> _save(String key) async {
     _timers.remove(key)?.cancel();
-    final list = strokesOf(key);
-    await _store?.saveInk(key, list.isEmpty ? null : InkCodec.encode(list));
     SyncEngine.instance.touch('ink/$key');
+    final store = _store;
+    if (store == null) return;
+    // Failure keeps the strokes in memory and retries (and shows a problem).
+    await SaveGuard.instance.run('ink/$key', () {
+      final list = strokesOf(key);
+      return store.saveInk(key, list.isEmpty ? null : InkCodec.encode(list));
+    });
   }
 
   /// Wipes a section's handwriting (its page was removed).
@@ -294,15 +301,38 @@ class InkBook {
 
   /// Takes over what another device wrote.
   Future<void> applyRemote(String key, Uint8List? data) async {
-    _timers.remove(key)?.cancel();
-    if (data == null) {
+    // Strokes drawn a moment ago and not saved yet are kept, joined with the
+    // other device's.
+    final drawing = _timers.remove(key);
+    drawing?.cancel();
+    var list = data == null ? <InkStroke>[] : InkCodec.decode(data);
+    if (drawing != null) list = joinStrokes(strokesOf(key), list);
+    if (list.isEmpty) {
       _data.remove(key);
     } else {
-      _data[key] = InkCodec.decode(data);
+      _data[key] = list;
     }
-    await _store?.saveInk(key, data);
     (_rev[key] ??= ValueNotifier(0)).value++;
+    if (drawing != null) SyncEngine.instance.touch('ink/$key');
+    final store = _store;
+    if (store == null) return;
+    await SaveGuard.instance.run('ink/$key', () {
+      final l = strokesOf(key);
+      return store.saveInk(key, l.isEmpty ? null : InkCodec.encode(l));
+    });
   }
+
+  /// [mine] followed by those strokes of [theirs] that [mine] lacks.
+  static List<InkStroke> joinStrokes(List<InkStroke> mine, List<InkStroke> theirs) {
+    final have = {for (final s in mine) _id(s)};
+    return [
+      ...mine,
+      for (final s in theirs)
+        if (have.add(_id(s))) s,
+    ];
+  }
+
+  static String _id(InkStroke s) => base64.encode(InkCodec.encode([s]));
 
   /// Writes pending changes now (e.g. when the app goes to the background).
   Future<void> flush() async {

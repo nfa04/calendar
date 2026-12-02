@@ -12,6 +12,7 @@ import 'ical.dart';
 import 'models.dart';
 import 'net_errors.dart';
 import '../l10n.dart';
+import '../problems.dart';
 
 /// Where and how to reach a CalDAV server.
 class CalDavConfig {
@@ -55,6 +56,42 @@ class CalDavProvider implements CalendarProvider, CalendarCreator {
   CalDavConfig? get config => _config;
   bool get configured => _config != null;
 
+  /// Changes when the server refuses the password or it is entered again.
+  final authChanges = AuthSignal();
+
+  /// The server refused the saved password (401): the account stays, with
+  /// its saved events and waiting changes, but nothing more is sent to the
+  /// server until she enters the password again (kept across restarts).
+  /// Only the password is asked for again: server and user stay.
+  bool get needsSignIn => _config != null && _refused;
+  bool _refused = false;
+  String get _kRefused => 'caldav_refused$_sfx';
+
+  void _refuse() {
+    if (_refused || _config == null) return;
+    _refused = true;
+    _calendars = null;
+    authChanges.fire();
+    unawaited(SharedPreferences.getInstance().then((p) => p.setBool(_kRefused, true)));
+  }
+
+  /// What a read or change finds while the password is refused: it waits
+  /// (or the saved copy stands in) instead of failing.
+  static CalendarException _refusedError() => CalendarException(
+      tr('The saved password was refused. Sign in again in Settings.'),
+      offline: true,
+      noConnection: true);
+
+  /// A refusal for [c]: the saved account is put into "sign in again"; a
+  /// login being tried out in the setup dialog is just reported.
+  CalendarException _wrongPassword(CalDavConfig c) {
+    if (!identical(c, _config)) {
+      return const CalendarException('Wrong username or password.');
+    }
+    _refuse();
+    return _refusedError();
+  }
+
   // --- Settings storage ------------------------------------------------------
   // Kept in SharedPreferences (plain text in the app's private storage).
 
@@ -72,6 +109,7 @@ class CalDavProvider implements CalendarProvider, CalendarCreator {
             url: url,
             username: p.getString(_kUser) ?? '',
             password: p.getString(_kPass) ?? '');
+    _refused = p.getBool(_kRefused) ?? false;
     _calendars = null;
   }
 
@@ -87,9 +125,13 @@ class CalDavProvider implements CalendarProvider, CalendarCreator {
       await p.setString(_kUser, c.username);
       await p.setString(_kPass, c.password);
     }
+    // A saved login was tested and works, or it was removed.
+    _refused = false;
+    await p.remove(_kRefused);
     _config = c;
     _calendars = null;
     _home = _dataUrl = null;
+    authChanges.fire();
   }
 
   /// Connects with [c] and returns the calendars found; throws
@@ -151,14 +193,69 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
     final c = _need();
     final calendars = await listCalendars();
-    final lists = await Future.wait([
-      for (final cal in calendars) _eventsIn(c, cal, start, end),
+    final skipped = [0];
+    final results = await Future.wait([
+      for (final cal in calendars)
+        _eventsIn(c, cal, start, end, skipped)
+            .then<Object>((l) => l, onError: (Object e) => e),
     ]);
-    return [for (final l in lists) ...l];
+    _reportSkipped(skipped[0]);
+    // One calendar that fails must not hide the others, and must not pass
+    // for an empty one either: its events would vanish (and the saved copy
+    // with them).
+    final events = <CalendarEvent>[];
+    final failed = <CalendarInfo>[];
+    final problems = <CalendarException>[];
+    for (var i = 0; i < calendars.length; i++) {
+      final r = results[i];
+      if (r is List<CalendarEvent>) {
+        events.addAll(r);
+      } else {
+        debugPrint('CalDAV: could not read ${calendars[i].name}: $r');
+        failed.add(calendars[i]);
+        problems.add(r is CalendarException ? r : CalendarException('$r'));
+      }
+    }
+    if (failed.isEmpty) return events;
+    // A refused password is said by the sign-in notice, not by a read.
+    if (_refused) throw _refusedError();
+    final first = problems.first;
+    throw PartialReadException(
+      failed.length == calendars.length
+          ? first.message
+          : tr('Could not read the calendar "{name}": {error}',
+              {'name': failed.map((c) => c.name).join(', '), 'error': first.message}),
+      events: events,
+      failedCalendars: {for (final c in failed) c.id},
+      offline: problems.every((p) => p.offline),
+      noConnection: problems.every((p) => p.noConnection),
+    );
   }
 
+  /// Says how many events the server sent that could not be read.
+  void _reportSkipped(int n) {
+    final id = 'caldav-unreadable-events-$sourceKey';
+    if (n == 0) {
+      ProblemCenter.instance.clear(id);
+      return;
+    }
+    ProblemCenter.instance.report(Problem(
+      id: id,
+      source: 'calendar',
+      message: n == 1
+          ? tr('1 event could not be shown.')
+          : tr('{n} events could not be shown.', {'n': n}),
+    ));
+  }
+
+  /// Answers that mean "try again later" (or not the server at all: a
+  /// Wi-Fi login page answers 200), rather than a refusal.
+  static bool _transient(int status) =>
+      status == 200 || status == 408 || status == 429 || status >= 500;
+
   Future<List<CalendarEvent>> _eventsIn(
-      CalDavConfig c, CalendarInfo cal, DateTime start, DateTime end) async {
+      CalDavConfig c, CalendarInfo cal, DateTime start, DateTime end,
+      [List<int>? skipped]) async {
     final href = cal.id.substring(idPrefix.length);
     String body(bool expand) => '''<?xml version="1.0" encoding="utf-8"?>
 <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
@@ -167,36 +264,54 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
     <c:time-range start="${formatUtc(start)}" end="${formatUtc(end)}"/>
   </c:comp-filter></c:comp-filter></c:filter>
 </c:calendar-query>''';
-    try {
-      var r = await _send(c, 'REPORT', Uri.parse(href),
-          depth: '1', body: body(true));
-      // Servers without expand support: ask for the raw events instead.
-      if (r.statusCode >= 400 && r.statusCode != 401 && r.statusCode != 403) {
-        r = await _send(c, 'REPORT', Uri.parse(href),
-            depth: '1', body: body(false));
-      }
-      // A failing server must not look like an empty calendar: that would
-      // replace the saved copy with nothing.
-      if (r.statusCode >= 500 || {401, 403, 429}.contains(r.statusCode)) {
-        _check(r, 'read the calendar');
-      }
-      if (r.statusCode != 207) return const [];
-      final out = <CalendarEvent>[];
-      for (final resp in _responses(r.body)) {
-        final data = _text(resp, 'calendar-data');
-        if (data == null) continue;
-        final resHref = _text(resp, 'href');
-        if (resHref == null) continue;
-        final id = idPrefix + Uri.parse(href).resolve(resHref).toString();
-        out.addAll(parseEvents(data, id: id, calendarId: cal.id));
-      }
-      return out;
-    } on CalendarException {
-      rethrow;
-    } catch (e) {
-      debugPrint('CalDAV: could not read ${cal.name}: $e');
-      return const [];
+    var r = await _send(c, 'REPORT', Uri.parse(href),
+        depth: '1', body: body(true));
+    // Servers without expand support: ask for the raw events instead.
+    if (r.statusCode >= 400 && r.statusCode != 401 && r.statusCode != 403) {
+      r = await _send(c, 'REPORT', Uri.parse(href),
+          depth: '1', body: body(false));
     }
+    // Anything but a multistatus answer is not "no events": that would
+    // replace the saved copy with nothing.
+    if (r.statusCode != 207) {
+      if (r.statusCode == 200) {
+        throw CalendarException(
+            tr('The calendar server did not answer like a calendar server (a Wi-Fi login page, perhaps).'),
+            offline: true);
+      }
+      _check(r, 'read the calendar');
+      throw CalendarException(
+          tr('Could not read the calendar (server said {code}).', {'code': r.statusCode}),
+          offline: _transient(r.statusCode));
+    }
+    final List<XmlElement> responses;
+    try {
+      responses = XmlDocument.parse(r.body)
+          .descendants
+          .whereType<XmlElement>()
+          .where((e) => e.name.local == 'response')
+          .toList();
+    } catch (_) {
+      throw CalendarException(
+          tr('The calendar server did not answer like a calendar server (a Wi-Fi login page, perhaps).'),
+          offline: true);
+    }
+    final out = <CalendarEvent>[];
+    for (final resp in responses) {
+      final data = _text(resp, 'calendar-data');
+      if (data == null) continue;
+      final resHref = _text(resp, 'href');
+      if (resHref == null) continue;
+      final id = idPrefix + Uri.parse(href).resolve(resHref).toString();
+      try {
+        out.addAll(parseEvents(data, id: id, calendarId: cal.id));
+      } catch (e) {
+        // One event in a shape we don't expect skips that event only.
+        debugPrint('CalDAV: skipped an event in ${cal.name}: $e');
+        if (skipped != null) skipped[0]++;
+      }
+    }
+    return out;
   }
 
   @override
@@ -219,9 +334,11 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
           orElse: () => throw const CalendarException(
               'No writable CalDAV calendar was found.')),
     );
-    final uid = '${_random()}@org.nfa04.calendar';
+    // The id chosen on the device, so a re-sent create makes one event.
+    final uid = extras.newId ?? '${_random()}@org.nfa04.calendar';
     final base = Uri.parse(cal.id.substring(idPrefix.length));
-    final url = base.resolve('${base.path.endsWith('/') ? '' : '${base.pathSegments.last}/'}$uid.ics');
+    final url = base.resolve(
+        '${base.path.endsWith('/') ? '' : '${base.pathSegments.last}/'}${Uri.encodeComponent(uid)}.ics');
     final r = await _send(c, 'PUT', url,
         headers: {'Content-Type': 'text/calendar; charset=utf-8', 'If-None-Match': '*'},
         body: buildEvent(
@@ -234,7 +351,8 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
             location: location,
             attendees: attendees,
             extras: extras));
-    _check(r, 'create the event');
+    // 412: that id is there already, the first send got through.
+    if (r.statusCode != 412) _check(r, 'create the event');
     return idPrefix + url.toString();
   }
 
@@ -296,13 +414,15 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
     final c = _need();
     final url = Uri.parse(event.id.substring(idPrefix.length));
     final got = await _send(c, 'GET', url);
+    // Gone already (a re-sent delete whose first answer was lost): done.
+    if (got.statusCode == 404 || got.statusCode == 410) return;
     _check(got, 'read the event');
     if (isRecurring(utf8.decode(got.bodyBytes))) {
       throw const CalendarException(
           "Deleting a repeating event isn't supported here; it would remove every occurrence.");
     }
     final r = await _send(c, 'DELETE', url);
-    if (r.statusCode != 404) _check(r, 'delete the event');
+    if (r.statusCode != 404 && r.statusCode != 410) _check(r, 'delete the event');
   }
 
   // --- Raw access for the notebook sync ----------------------------------------
@@ -394,7 +514,7 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
     final r = await _send(c, 'PROPFIND', home, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/></d:prop></d:propfind>''');
     if (r.statusCode == 401 || r.statusCode == 403) {
-      throw const CalendarException('Wrong username or password.');
+      throw _wrongPassword(c);
     }
     for (final resp in _responses(r.body)) {
       if (_isCalendar(resp) && _text(resp, 'displayname') == dataCalendarName) {
@@ -433,12 +553,14 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
       throw const CalendarException('Enter the full server address, https://…');
     }
 
+    var lastStatus = 0;
     Future<XmlElement?> props(Uri url, String depth, String body) async {
       final r = await _send(c, 'PROPFIND', url, depth: depth, body: '''<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>$body</d:prop></d:propfind>''');
       if (r.statusCode == 401 || r.statusCode == 403) {
-        throw const CalendarException('Wrong username or password.');
+        throw _wrongPassword(c);
       }
+      lastStatus = r.statusCode;
       if (r.statusCode != 207) return null;
       final rs = _responses(r.body);
       return rs.isEmpty ? null : rs.first;
@@ -456,8 +578,11 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
       if (first != null) start = wk;
     }
     if (first == null) {
-      throw const CalendarException(
-          'The server did not answer like a CalDAV server. Check the address.');
+      // A server that is busy, or a Wi-Fi login page, may pass: wait. A
+      // wrong address (404...) is for her to fix.
+      throw CalendarException(
+          'The server did not answer like a CalDAV server. Check the address.',
+          offline: _transient(lastStatus));
     }
     if (_isCalendar(first)) {
       _home = start.resolve(start.path.endsWith('/') ? '..' : '.');
@@ -488,10 +613,12 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
 <d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>
 </d:prop></d:propfind>''');
     if (r.statusCode == 401 || r.statusCode == 403) {
-      throw const CalendarException('Wrong username or password.');
+      throw _wrongPassword(c);
     }
     if (r.statusCode != 207) {
-      throw CalendarException(tr('The server refused the request ({code}).', {'code': r.statusCode}));
+      throw CalendarException(
+          tr('The server refused the request ({code}).', {'code': r.statusCode}),
+          offline: _transient(r.statusCode));
     }
     final found = [
       for (final resp in _responses(r.body))
@@ -549,8 +676,11 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
 
   // --- HTTP / XML helpers ----------------------------------------------------
 
-  CalDavConfig _need() =>
-      _config ?? (throw const CalendarException('No CalDAV account is set up.'));
+  CalDavConfig _need() {
+    final c = _config ?? (throw const CalendarException('No CalDAV account is set up.'));
+    if (_refused) throw _refusedError();
+    return c;
+  }
 
   Future<http.Response> _send(
     CalDavConfig c,
@@ -561,11 +691,15 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
     Map<String, String> headers = const {},
   }) async {
     var target = url;
+    // The password goes only to the server asked, and to a redirect on the
+    // same host over https; a redirect elsewhere is followed without it.
+    var sendAuth = true;
     for (var hop = 0; hop < 5; hop++) {
       final req = http.Request(method, target)..followRedirects = false;
       req.headers.addAll({
-        'Authorization':
-            'Basic ${base64.encode(utf8.encode('${c.username}:${c.password}'))}',
+        if (sendAuth)
+          'Authorization':
+              'Basic ${base64.encode(utf8.encode('${c.username}:${c.password}'))}',
         if (body != null && !headers.containsKey('Content-Type'))
           'Content-Type': 'application/xml; charset=utf-8',
         'Depth': ?depth,
@@ -594,9 +728,21 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
       }
       if ({301, 302, 307, 308}.contains(r.statusCode) &&
           r.headers['location'] != null) {
-        target = target.resolve(r.headers['location']!);
+        final next = target.resolve(r.headers['location']!);
+        if (sendAuth && !(next.scheme == 'https' && next.host == target.host)) {
+          sendAuth = false;
+        }
+        target = next;
         continue;
       }
+      if (!sendAuth && r.statusCode == 401) {
+        // Another site wanting a password: not a refusal of hers.
+        throw CalendarException(
+            tr('The server sent the request to another address, which was not given the password.'));
+      }
+      // The saved password no longer works (not the one being tried out in
+      // the setup dialog).
+      if (r.statusCode == 401 && identical(c, _config)) throw _wrongPassword(c);
       return r;
     }
     throw const CalendarException('Too many redirects.');
@@ -604,6 +750,7 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
 
   void _check(http.Response r, String what) {
     if (r.statusCode >= 200 && r.statusCode < 300) return;
+    if (r.statusCode == 401 && _config != null) throw _wrongPassword(_config!);
     if (r.statusCode == 401 || r.statusCode == 403) {
       throw CalendarException(
           tr('Not allowed to {what} ({code}). Is the calendar read-only?', {'what': tr(what), 'code': r.statusCode}));

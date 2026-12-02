@@ -1,0 +1,12 @@
+{
+ "google_refresh": "rt",
+ "google_email": "masha@example.com",
+ "theme_style": "classic",
+ "paper_tone": "cream",
+ "ink_color": 2,
+ "onboarded": true,
+ "calendar_cache_account_google": "masha@example.com",
+ "calendar_cache_list_google": "[{\"id\":\"google:me@x.com\",\"n\":\"Me\",\"c\":\"#9fe1e7\",\"a\":\"masha@example.com\",\"dr\":[10]},{\"id\":\"google:work@x.com\",\"n\":\"Work\",\"c\":\"#9fe1e7\",\"a\":\"masha@example.com\",\"dr\":[10]},{\"id\":\"google:holidays@group.v.calendar.google.com\",\"n\":\"Holidays\",\"c\":\"#9fe1e7\",\"a\":\"masha@example.com\",\"ro\":true,\"dr\":[10]}]",
+ "sync_enabled": true,
+ "sync_last": 1796251506127
+}

@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n.dart';
+import '../problems.dart';
 import '../storage/planner_store.dart';
+import 'save_guard.dart';
 import 'sync_backend.dart';
 
 /// How one kind of notebook data is stored on this device. Items are named
@@ -25,12 +27,21 @@ abstract class SyncAdapter {
   /// Saves edits still waiting in a debounce timer and reports them with
   /// [SyncEngine.touch], so a sync compares them instead of overwriting them.
   Future<void> flush() async {}
+
+  /// Joins two different versions of an item that were both edited since they
+  /// last agreed, keeping both edits visible. Null: this kind of item can't be
+  /// joined, and the newer edit wins whole.
+  Uint8List? merge(String key, Uint8List local, Uint8List remote) => null;
 }
 
 /// Keeps the notebook identical on every device that shares a backend.
 ///
-/// Each item carries the time of its last edit; when two copies differ the
-/// newer one wins, whole. Deleting leaves a tombstone so it propagates too.
+/// Each item carries a version tag from the server. An item edited here and
+/// changed on the server since the last sync is a conflict, found by the tags
+/// and not by comparing clocks: the adapter joins the two copies so neither
+/// edit is lost, and when it can't the newer edit wins. A copy nobody edited
+/// here simply takes the server's. Deleting leaves a tombstone so it
+/// propagates too (an edit beats a delete).
 /// Local edits call [touch]; a sync runs shortly afterwards, when the app
 /// opens, and on demand.
 class SyncEngine extends ChangeNotifier {
@@ -38,7 +49,10 @@ class SyncEngine extends ChangeNotifier {
     this.debounce = const Duration(seconds: 6),
     this.retryFirst = const Duration(seconds: 30),
     this.retryMax = const Duration(minutes: 15),
-  });
+    int Function()? clock,
+  }) : _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  final int Function() _clock;
 
   static final SyncEngine instance = SyncEngine();
 
@@ -87,6 +101,7 @@ class SyncEngine extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     await p.setBool(_kEnabled, v);
     _error = null;
+    ProblemCenter.instance.clear(_problemId);
     notifyListeners();
     if (v) syncNow();
   }
@@ -96,14 +111,13 @@ class SyncEngine extends ChangeNotifier {
     final store = _store;
     if (store == null) return;
     final old = _meta[id];
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _clock();
     final m = SyncMeta(
       updatedAt: old == null || now > old.updatedAt ? now : old.updatedAt + 1,
       dirty: true,
       remoteVersion: old?.remoteVersion,
     );
-    _meta[id] = m;
-    store.saveSyncMeta(id, m);
+    _setMeta(id, m);
     schedule();
   }
 
@@ -119,8 +133,13 @@ class SyncEngine extends ChangeNotifier {
     final b = backend, store = _store;
     if (!_enabled || b == null || store == null) return;
     if (!b.ready) {
-      _error = tr('No account to sync with.');
-      notifyListeners();
+      if (b.signedOut) {
+        // The sign-in notice already says so; just wait for it.
+        _error = tr('Waiting for you to sign in again.');
+        notifyListeners();
+      } else {
+        _fail(tr('No account to sync with.'));
+      }
       return;
     }
     if (_running) {
@@ -139,15 +158,26 @@ class SyncEngine extends ChangeNotifier {
       }
       _timer?.cancel();
       await b.prepare();
-      final remote = await b.list();
-      await _track();
-      final failed = await _pull(b, remote);
-      failed.addAll(await _push(b, remote));
+      // A write refused because another device got in first is retried after
+      // reading its copy; a few rounds are plenty.
+      var failed = <String>[];
+      for (var round = 0; round < 4; round++) {
+        _conflicted = false;
+        final remote = await b.list();
+        await _track();
+        failed = await _pull(b, remote);
+        failed.addAll(await _push(b, remote));
+        if (!_conflicted) break;
+      }
+      if (_conflicted) {
+        failed.add(tr('another device kept changing it'));
+      }
       if (failed.isNotEmpty) {
         _error = tr('Could not sync {n} item(s): {first}',
             {'n': failed.length, 'first': failed.first});
       } else {
         ok = true;
+        ProblemCenter.instance.clear(_problemId);
       }
       _lastSync = DateTime.now();
       final p = await SharedPreferences.getInstance();
@@ -157,6 +187,7 @@ class SyncEngine extends ChangeNotifier {
     } catch (e) {
       _error = '$e';
     } finally {
+      if (_error != null) _report(_error!);
       _running = false;
       notifyListeners();
       if (_again) {
@@ -174,10 +205,33 @@ class SyncEngine extends ChangeNotifier {
     }
   }
 
+  static const _problemId = 'sync-error';
+  bool _conflicted = false;
+
+  void _fail(String message) {
+    _error = message;
+    _report(message);
+    notifyListeners();
+  }
+
+  /// Sync trouble is shown on the status line, not just on a button's
+  /// tooltip (an iPad has no hover).
+  void _report(String message) {
+    ProblemCenter.instance.report(Problem(
+      id: _problemId,
+      source: 'sync',
+      message: tr('The notebook could not be synced: {reason}', {'reason': message}),
+      level: ProblemLevel.problem,
+      actionLabel: tr('Try again'),
+      action: syncNow,
+    ));
+  }
+
   /// Forgets what was synchronised, e.g. after switching to another server,
   /// so everything is compared and uploaded afresh.
   Future<void> reset() async {
     _meta.clear();
+    ProblemCenter.instance.clear(_problemId);
     await _store?.clearSyncMeta();
     _lastSync = null;
     notifyListeners();
@@ -191,9 +245,7 @@ class SyncEngine extends ChangeNotifier {
       for (final k in await a.keys()) {
         final id = '${a.prefix}/$k';
         if (_meta.containsKey(id)) continue;
-        final m = const SyncMeta(updatedAt: 0, dirty: true);
-        _meta[id] = m;
-        await _store!.saveSyncMeta(id, m);
+        await _setMeta(id, const SyncMeta(updatedAt: 0, dirty: true));
       }
     }
   }
@@ -228,27 +280,7 @@ class SyncEngine extends ChangeNotifier {
         final version = remote[item.id]!;
         final local = _meta[item.id];
         try {
-          if (local == null || item.updatedAt > local.updatedAt) {
-            final (adapter, key) = _split(item.id)!;
-            await adapter.write(key, item.deleted ? null : item.data);
-            changed = true;
-            final now = _meta[item.id];
-            await _setMeta(
-                item.id,
-                identical(now, local)
-                    ? SyncMeta(updatedAt: item.updatedAt, remoteVersion: version)
-                    // Edited here while it was being applied: that edit is
-                    // newer and still has to go up.
-                    : now!.copyWith(remoteVersion: version));
-          } else {
-            // Identical, or ours is newer and the server's copy is stale: then
-            // it has to go up, even if nothing was edited since the last sync.
-            await _setMeta(
-                item.id,
-                local.copyWith(
-                    remoteVersion: version,
-                    dirty: item.updatedAt != local.updatedAt));
-          }
+          if (await _take(item, version, local)) changed = true;
         } catch (_) {
           failed.add(item.id);
         }
@@ -256,6 +288,93 @@ class SyncEngine extends ChangeNotifier {
     }
     if (changed) applied.value++;
     return failed;
+  }
+
+  /// Settles one item whose server version differs from what we last saw.
+  /// Returns whether local data changed.
+  Future<bool> _take(RemoteItem item, String version, SyncMeta? local) async {
+    final (adapter, key) = _split(item.id)!;
+
+    Future<void> adopt() async {
+      await adapter.write(key, item.deleted ? null : item.data);
+      final now = _meta[item.id];
+      await _setMeta(
+          item.id,
+          identical(now, local)
+              ? SyncMeta(updatedAt: item.updatedAt, remoteVersion: version)
+              // Edited here while it was being applied: that edit still has
+              // to go up.
+              : now!.copyWith(remoteVersion: version));
+    }
+
+    if (local == null || !local.dirty) {
+      // Nothing of ours to lose: the server's copy wins, whatever the clocks
+      // say (another device's clock may be behind).
+      // Equal times don't prove it is the same edit (two skewed clocks can
+      // agree), so compare the content too.
+      if (local != null &&
+          local.updatedAt == item.updatedAt &&
+          _same(await adapter.read(key), item.deleted ? null : item.data)) {
+        await _setMeta(item.id, local.copyWith(remoteVersion: version));
+        return false;
+      }
+      await adopt();
+      return true;
+    }
+
+    final mine = await adapter.read(key);
+    final theirs = item.deleted ? null : item.data;
+    if (_same(mine, theirs)) {
+      await _setMeta(
+          item.id,
+          SyncMeta(
+              updatedAt: local.updatedAt > item.updatedAt ? local.updatedAt : item.updatedAt,
+              remoteVersion: version));
+      return false;
+    }
+    if (theirs == null) {
+      // Deleted elsewhere, edited here: the edit survives and goes back up.
+      await _setMeta(item.id, _supersede(local, item, version));
+      return false;
+    }
+    if (mine == null) {
+      // Deleted here, edited elsewhere: the edit survives.
+      await adopt();
+      return true;
+    }
+    final joined = adapter.merge(key, mine, theirs);
+    if (joined == null) {
+      // Can't be joined: the newer edit wins, whole.
+      if (item.updatedAt > local.updatedAt) {
+        await adopt();
+        return true;
+      }
+      await _setMeta(item.id, _supersede(local, item, version));
+      return false;
+    }
+    final upTo = (local.updatedAt > item.updatedAt ? local.updatedAt : item.updatedAt);
+    if (_same(joined, theirs)) {
+      // Ours was already inside the server's copy.
+      await adapter.write(key, joined);
+      await _setMeta(item.id, SyncMeta(updatedAt: upTo, remoteVersion: version));
+      return true;
+    }
+    if (!_same(joined, mine)) await adapter.write(key, joined);
+    await _setMeta(item.id,
+        SyncMeta(updatedAt: upTo + 1, dirty: true, remoteVersion: version));
+    return !_same(joined, mine);
+  }
+
+  /// Our edit stays and goes up over the server's different copy: it gets a
+  /// time of its own, later than the one it replaces.
+  SyncMeta _supersede(SyncMeta local, RemoteItem item, String version) => SyncMeta(
+      updatedAt: (local.updatedAt > item.updatedAt ? local.updatedAt : item.updatedAt) + 1,
+      dirty: true,
+      remoteVersion: version);
+
+  static bool _same(Uint8List? a, Uint8List? b) {
+    if (a == null || b == null) return a == null && b == null;
+    return listEquals(a, b);
   }
 
   /// Uploads local edits. Returns the ids that failed.
@@ -276,12 +395,14 @@ class SyncEngine extends ChangeNotifier {
       try {
         final (adapter, key) = _split(id)!;
         final data = await adapter.read(key);
-        final version = await b.write(RemoteItem(
-          id: id,
-          updatedAt: sent.updatedAt,
-          deleted: data == null,
-          data: data ?? Uint8List(0),
-        ));
+        final version = await b.write(
+            RemoteItem(
+              id: id,
+              updatedAt: sent.updatedAt,
+              deleted: data == null,
+              data: data ?? Uint8List(0),
+            ),
+            expected: sent.remoteVersion);
         final now = _meta[id]!;
         // Edited again while uploading: stays dirty for the next round.
         await _setMeta(
@@ -289,6 +410,9 @@ class SyncEngine extends ChangeNotifier {
             now.updatedAt == sent.updatedAt
                 ? SyncMeta(updatedAt: now.updatedAt, remoteVersion: version)
                 : now.copyWith(remoteVersion: version));
+      } on SyncConflict {
+        // Someone else wrote first: read their copy on the next round.
+        _conflicted = true;
       } on SyncException catch (e) {
         if (e.fatal) rethrow; // refused outright, no point continuing
         failed.add('$id (${e.message})');
@@ -301,7 +425,9 @@ class SyncEngine extends ChangeNotifier {
 
   Future<void> _setMeta(String id, SyncMeta m) async {
     _meta[id] = m;
-    await _store!.saveSyncMeta(id, m);
+    // A failed save keeps the meta in memory and is retried (and shown).
+    await SaveGuard.instance
+        .run('syncmeta/$id', () => _store!.saveSyncMeta(id, _meta[id] ?? m));
   }
 
   @override

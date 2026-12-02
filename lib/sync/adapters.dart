@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:pen_ink/pen_ink.dart';
+
 import '../ink_book.dart';
 import '../notes_book.dart';
 import '../page_themes.dart';
@@ -22,6 +24,9 @@ class InkSyncAdapter extends SyncAdapter {
       InkBook.instance.applyRemote(key, data);
   @override
   Future<void> flush() => InkBook.instance.flush();
+  @override
+  Uint8List? merge(String key, Uint8List local, Uint8List remote) =>
+      InkCodec.encode(InkBook.joinStrokes(InkCodec.decode(local), InkCodec.decode(remote)));
 }
 
 /// Typed notes.
@@ -44,6 +49,9 @@ class NoteSyncAdapter extends SyncAdapter {
       notes.applyRemote(key, data == null ? null : utf8.decode(data));
   @override
   Future<void> flush() => notes.flush();
+  @override
+  Uint8List? merge(String key, Uint8List local, Uint8List remote) =>
+      Uint8List.fromList(utf8.encode(mergeNoteTexts(utf8.decode(local), utf8.decode(remote))));
 }
 
 /// Day colours.

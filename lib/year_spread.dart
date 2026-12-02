@@ -76,7 +76,7 @@ class _MiniMonth extends StatelessWidget {
   Widget build(BuildContext context) {
     final days = DateTime(month.year, month.month + 1, 0).day;
     final offset = month.weekday - DateTime.monday;
-    final today = _key(DateTime.now());
+    final today = _key(AppClock.now());
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),

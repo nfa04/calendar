@@ -27,6 +27,9 @@ class CalDavSyncBackend implements SyncBackend {
   bool get ready => _dav.configured;
 
   @override
+  bool get signedOut => _dav.needsSignIn;
+
+  @override
   Future<void> prepare() => _guard(() async {
         _collection = await _dav.dataCollection();
       });
@@ -54,11 +57,15 @@ class CalDavSyncBackend implements SyncBackend {
       });
 
   @override
-  Future<String?> write(RemoteItem item) => _guard(() async {
+  Future<String?> write(RemoteItem item, {String? expected}) => _guard(() async {
         final url = _urlOf(item.id);
         final r = await _dav.raw('PUT', url,
-            headers: {'Content-Type': 'text/calendar; charset=utf-8'},
+            headers: {
+              'Content-Type': 'text/calendar; charset=utf-8',
+              if (expected != null) 'If-Match': expected else 'If-None-Match': '*',
+            },
             body: buildItem(item));
+        if (r.statusCode == 412) throw const SyncConflict();
         if (r.statusCode == 413) {
           throw SyncException(
               tr('The server refused {id}: too large for a calendar entry.', {'id': item.id}));

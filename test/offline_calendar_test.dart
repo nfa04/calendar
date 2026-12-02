@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:calendar_masha/calendar/calendar_provider.dart';
 import 'package:calendar_masha/calendar/models.dart';
 import 'package:calendar_masha/calendar/offline_calendar.dart';
+import 'package:calendar_masha/problems.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -115,7 +116,9 @@ class _Server implements CalendarProvider {
   @override
   Future<CalendarEvent> loadDetails(CalendarEvent event) async {
     _net();
-    return events[event.id] ?? event;
+    // Asking for one event is answered at once, and says when it is gone.
+    return events[event.id] ??
+        (throw const CalendarException('Could not read the event (server said 404).'));
   }
 
   @override
@@ -151,6 +154,7 @@ void main() {
     CalendarOutbox.instance.attach(store);
     CalendarOutbox.instance.queued.value = 0;
     CalendarOutbox.instance.takeFailures();
+    ProblemCenter.instance.reset();
     server = _Server();
     account = 'me@x';
   });
@@ -294,7 +298,10 @@ void main() {
     server.offline = false;
     await c.flush();
     expect(server.log.last, 'delete Mine', reason: 'the refusal does not block the rest');
-    expect(CalendarOutbox.instance.takeFailures().single, contains('Shared 2'));
+    final told = ProblemCenter.instance.active
+        .where((p) => p.id.startsWith('calendar:failed:'))
+        .single;
+    expect(told.message, contains('Shared 2'));
     expect(await titles(c), ['Shared']);
   });
 

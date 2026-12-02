@@ -1,12 +1,17 @@
 import 'dart:convert';
 
+import 'package:timezone/data/latest.dart' as tzdata;
+import 'package:timezone/timezone.dart' as tz;
+
 import 'models.dart';
 
 /// Minimal iCalendar (RFC 5545) reading and editing for the CalDAV backend.
 ///
 /// Times: `...Z` is UTC and converted to local, a date is an all-day value,
-/// and anything else (including `TZID=` times) is read as local time. New and
-/// changed times are always written as UTC or dates.
+/// a `TZID=` time is read in that zone (IANA names, and the usual Windows
+/// names) and converted to local, and a time with no zone, or a zone this
+/// does not know, is read as local time. New and changed times are always
+/// written as UTC or dates.
 
 class IcalProp {
   IcalProp(this.name, this.params, this.value);
@@ -109,8 +114,68 @@ String formatDate(DateTime t) =>
   if (m.group(7) == 'Z') {
     return (DateTime.utc(g(1), g(2), g(3), g(4), g(5), g(6)).toLocal(), false);
   }
+  final zone = _zone(p.params['TZID']);
+  if (zone != null) {
+    final t = tz.TZDateTime(zone, g(1), g(2), g(3), g(4), g(5), g(6));
+    return (DateTime.fromMillisecondsSinceEpoch(t.millisecondsSinceEpoch), false);
+  }
   return (DateTime(g(1), g(2), g(3), g(4), g(5), g(6)), false);
 }
+
+bool _tzReady = false;
+
+/// The zone called [name] in a TZID, or null when it is not known.
+tz.Location? _zone(String? name) {
+  if (name == null || name.trim().isEmpty) return null;
+  try {
+    if (!_tzReady) {
+      tzdata.initializeTimeZones();
+      _tzReady = true;
+    }
+    var n = name.trim();
+    // "/mozilla.org/20050126_1/America/New_York" and the like.
+    final m = RegExp(r'(?:^|/)([A-Za-z_]+(?:/[A-Za-z0-9_+\-]+){1,2})$').firstMatch(n);
+    if (m != null) n = m.group(1)!;
+    n = _windowsZones[n] ?? n;
+    return tz.getLocation(n);
+  } catch (_) {
+    return null; // unknown: read as local time
+  }
+}
+
+/// Zone names Outlook and Exchange write, to the IANA names.
+const _windowsZones = {
+  'UTC': 'UTC',
+  'GMT Standard Time': 'Europe/London',
+  'W. Europe Standard Time': 'Europe/Berlin',
+  'Central Europe Standard Time': 'Europe/Budapest',
+  'Romance Standard Time': 'Europe/Paris',
+  'Central European Standard Time': 'Europe/Warsaw',
+  'E. Europe Standard Time': 'Europe/Chisinau',
+  'GTB Standard Time': 'Europe/Bucharest',
+  'FLE Standard Time': 'Europe/Kiev',
+  'Russian Standard Time': 'Europe/Moscow',
+  'Turkey Standard Time': 'Europe/Istanbul',
+  'Eastern Standard Time': 'America/New_York',
+  'Central Standard Time': 'America/Chicago',
+  'Mountain Standard Time': 'America/Denver',
+  'US Mountain Standard Time': 'America/Phoenix',
+  'Pacific Standard Time': 'America/Los_Angeles',
+  'Alaskan Standard Time': 'America/Anchorage',
+  'Hawaiian Standard Time': 'Pacific/Honolulu',
+  'Atlantic Standard Time': 'America/Halifax',
+  'E. South America Standard Time': 'America/Sao_Paulo',
+  'India Standard Time': 'Asia/Kolkata',
+  'China Standard Time': 'Asia/Shanghai',
+  'Tokyo Standard Time': 'Asia/Tokyo',
+  'Korea Standard Time': 'Asia/Seoul',
+  'Singapore Standard Time': 'Asia/Singapore',
+  'AUS Eastern Standard Time': 'Australia/Sydney',
+  'New Zealand Standard Time': 'Pacific/Auckland',
+  'South Africa Standard Time': 'Africa/Johannesburg',
+  'Arab Standard Time': 'Asia/Riyadh',
+  'Israel Standard Time': 'Asia/Jerusalem',
+};
 
 Duration? parseDuration(String v) {
   final m = RegExp(r'^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$')
@@ -209,7 +274,13 @@ CalendarEvent? _event(List<IcalProp> props, List<List<IcalProp>> alarms,
     if (de != null && parseTime(de) != null) {
       end = parseTime(de)!.$1;
     } else if (dur != null && parseDuration(dur.value) != null) {
-      end = start.add(parseDuration(dur.value)!);
+      final d = parseDuration(dur.value)!;
+      // A date plus days is the date that many days on (a day is not
+      // always 24 hours on the wall clock).
+      end = allDay
+          ? DateTime(start.year, start.month, start.day + d.inDays,
+              d.inHours % 24, d.inMinutes % 60, d.inSeconds % 60)
+          : start.add(d);
     } else {
       end = allDay ? DateTime(start.year, start.month, start.day + 1) : start;
     }

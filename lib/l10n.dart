@@ -3,6 +3,9 @@ import 'package:flutter/widgets.dart';
 
 import 'clock_stub.dart' if (dart.library.js_interop) 'clock_web.dart';
 import 'l10n_de.dart';
+import 'l10n_de_app.dart';
+import 'l10n_de_calendar.dart';
+import 'l10n_de_problems.dart';
 
 /// Languages the app is translated into. English is the source language: the
 /// English text itself is the lookup key, so a missing translation simply
@@ -57,7 +60,13 @@ String timeOf(DateTime d) => hourMinute(d.hour, d.minute);
 /// Translates [en] into the current language. `{name}` placeholders are
 /// replaced from [args].
 String tr(String en, [Map<String, Object?>? args]) {
-  var s = L10n.isGerman ? (deStrings[en] ?? en) : en;
+  var s = L10n.isGerman
+      ? (deStrings[en] ??
+          deCalendarStrings[en] ??
+          deProblemStrings[en] ??
+          deAppStrings[en] ??
+          en)
+      : en;
   if (args != null) {
     args.forEach((k, v) => s = s.replaceAll('{$k}', '$v'));
   }

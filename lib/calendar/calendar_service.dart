@@ -43,6 +43,21 @@ class CalendarService {
   /// calendar shown or hidden (the reminder notifications listen).
   static VoidCallback? onEventsChanged;
 
+  /// The accounts this service reads (the app's one set, unless a test
+  /// gave it others).
+  CalendarAccounts get accounts {
+    final p = _provider;
+    return p is CompositeCalendarProvider ? p.accounts : CalendarAccounts.instance;
+  }
+
+  /// Whether an account must sign in again (its saved events still show,
+  /// and changes wait for it).
+  bool get needsSignIn => accounts.slots.any((a) => a.needsSignIn);
+
+  /// The accounts that must sign in again.
+  List<CalendarAccount> get signedOutAccounts =>
+      accounts.slots.where((a) => a.needsSignIn).toList();
+
   /// Whether a calendar backend works on this platform.
   bool get isAvailable => _provider.isAvailable;
 
@@ -328,14 +343,15 @@ class CalendarService {
     onEventsChanged?.call();
   }
 
-  /// [event] with its reminders, repeat rule and link; as it is when they
-  /// can't be read (offline, say).
+  /// [event] with its reminders, repeat rule and link. Throws when they
+  /// can't be read (offline, say): the caller must not show [event]'s own
+  /// "no repeat, no reminders" as if it were so.
   Future<CalendarEvent> loadDetails(CalendarEvent event) async {
     try {
       return await _provider.loadDetails(event);
     } catch (e) {
       debugPrint('Event details not loaded: $e');
-      return event;
+      rethrow;
     }
   }
 

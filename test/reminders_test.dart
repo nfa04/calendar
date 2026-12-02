@@ -157,7 +157,8 @@ void main() {
 
     test('shows each reminder at its time, in order', () async {
       final shown = <int>[];
-      final t = InAppTimer(NotificationPlugin.instance, onShown: (x) => shown.add(x.id));
+      final t = InAppTimer(NotificationPlugin.instance,
+          onShown: (x) => shown.add(x.id), showWith: (_) async {});
       final soon = DateTime.now();
       await t.replaceAll([
         r(2, soon.add(const Duration(milliseconds: 120))),
@@ -173,7 +174,8 @@ void main() {
 
     test('a new plan replaces the old one; cancelAll stops it', () async {
       final shown = <int>[];
-      final t = InAppTimer(NotificationPlugin.instance, onShown: (x) => shown.add(x.id));
+      final t = InAppTimer(NotificationPlugin.instance,
+          onShown: (x) => shown.add(x.id), showWith: (_) async {});
       final soon = DateTime.now();
       await t.replaceAll([r(1, soon.add(const Duration(milliseconds: 50)))]);
       await t.replaceAll([r(2, soon.add(const Duration(milliseconds: 60)))]);

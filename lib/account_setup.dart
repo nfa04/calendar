@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import 'calendar/accounts.dart';
+import 'calendar/calendar_service.dart';
 import 'calendar/caldav_provider.dart';
 import 'calendar/google_web_auth.dart';
-import 'calendar/models.dart';
 import 'l10n.dart';
 import 'sync/sync_engine.dart';
 
@@ -17,21 +17,28 @@ class AccountSetup {
   /// The notebook is kept in one account; a different one means a different
   /// copy, so sync starts over when that account changes.
   static Future<void> notebookMayHaveChanged(CalendarAccount? before) async {
-    if (identical(before, CalendarAccounts.instance.notebook)) return;
+    if (identical(before, CalendarService.instance.accounts.notebook)) return;
     await SyncEngine.instance.reset();
     SyncEngine.instance.syncNow();
   }
 
   /// Asks for a CalDAV login ([existing] to change one) and keeps the
   /// account. Whether one was saved.
+  /// With [passwordAgain] the server and user are filled in and only the
+  /// password is asked for (the server refused the saved one).
   static Future<bool> addCalDav(BuildContext context,
-      [CalendarAccount? existing]) async {
-    final accounts = CalendarAccounts.instance;
+      [CalendarAccount? existing, bool passwordAgain = false]) async {
+    final accounts = CalendarService.instance.accounts;
     final before = accounts.notebook;
     final account = existing ?? accounts.blank(AccountKind.caldav);
+    final config = account.dav!.config;
     final saved = await showDialog<bool>(
       context: context,
-      builder: (_) => CalDavDialog(account: account, initial: account.dav!.config),
+      builder: (_) => CalDavDialog(
+          account: account,
+          initial: passwordAgain && config != null
+              ? CalDavConfig(url: config.url, username: config.username, password: '')
+              : config),
     );
     if (saved != true) return false;
     await accounts.keep(account);
@@ -53,7 +60,7 @@ class AccountSetup {
       debugPrint('Google sign-in came back, but this tab lost what it left for');
       return tr('Google sign-in could not be finished. Please try again.');
     }
-    final accounts = CalendarAccounts.instance;
+    final accounts = CalendarService.instance.accounts;
     final before = accounts.notebook;
     try {
       final pending = jsonDecode(pendingJson) as Map<String, dynamic>;
@@ -83,7 +90,7 @@ class AccountSetup {
   /// worked or was cancelled, else what went wrong. [started] gets the
   /// account being signed in, so another tap can cancel it.
   static Future<String?> addGoogle(void Function(CalendarAccount) started) async {
-    final accounts = CalendarAccounts.instance;
+    final accounts = CalendarService.instance.accounts;
     final before = accounts.notebook;
     final blank = accounts.blank(AccountKind.google);
     started(blank);
@@ -104,9 +111,30 @@ class AccountSetup {
     return null;
   }
 
+  /// Signs in again to a Google account that was signed out (Google
+  /// refused its sign-in, or the browser's hour ran out). Null when it worked
+  /// or was cancelled, else what went wrong. On the web this leaves the app.
+  /// The saved events and waiting changes stay and are sent after this.
+  /// A CalDAV account opens its setup with the server and user filled in,
+  /// asking for the password only ([context] is needed for that).
+  static Future<String?> signInAgain(CalendarAccount account, BuildContext context) async {
+    try {
+      if (account.dav != null) {
+        await addCalDav(context, account, true);
+        return null;
+      }
+      await account.google!.signIn();
+    } on CalendarException catch (e) {
+      return e.message;
+    } catch (e) {
+      return tr('Google sign-in failed: {error}', {'error': '$e'});
+    }
+    return null;
+  }
+
   /// Signs out of / forgets [account].
   static Future<void> remove(CalendarAccount account) async {
-    final accounts = CalendarAccounts.instance;
+    final accounts = CalendarService.instance.accounts;
     final wasNotebook = identical(account, accounts.notebook);
     await accounts.remove(account);
     if (wasNotebook) {
@@ -246,7 +274,7 @@ class CalDavDialogState extends State<CalDavDialog> {
       _error = null;
     });
     try {
-      if (CalendarAccounts.instance.isDuplicate(widget.account,
+      if (CalendarService.instance.accounts.isDuplicate(widget.account,
           url: config.url, user: config.username)) {
         throw CalendarException(tr('This account is already added.'));
       }

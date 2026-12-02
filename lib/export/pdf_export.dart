@@ -831,3 +831,11 @@ class _Cv {
     return out;
   }
 }
+
+/// Whole calendar days from [from] to [to] (their dates, not their times):
+/// a day with a clock change has 23 or 25 hours, so `difference(...).inDays`
+/// of two local midnights a week apart can give 6.
+int calendarDaysBetween(DateTime from, DateTime to) =>
+    DateTime.utc(to.year, to.month, to.day)
+        .difference(DateTime.utc(from.year, from.month, from.day))
+        .inDays;

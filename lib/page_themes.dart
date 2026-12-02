@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'effects_settings.dart';
+import 'l10n.dart';
+import 'problems.dart';
 import 'photos.dart';
 import 'storage/planner_store.dart';
 import 'sync/sync_engine.dart';
@@ -72,10 +74,27 @@ class ThemeBook extends ChangeNotifier {
     }
     _store = store;
     _themes.clear();
+    var unreadable = 0;
     (await store.loadThemes()).forEach((scope, json) {
       final id = _idOf(json);
-      if (id != null) _themes[scope] = id;
+      if (id != null) {
+        _themes[scope] = id;
+      } else {
+        unreadable++; // kept in the database
+      }
     });
+    const problem = 'themes-unreadable';
+    if (unreadable == 0) {
+      ProblemCenter.instance.clear(problem);
+    } else {
+      ProblemCenter.instance.report(Problem(
+        id: problem,
+        source: 'notes',
+        message: unreadable == 1
+            ? tr('1 page picture could not be read.')
+            : tr('{n} page pictures could not be read.', {'n': unreadable}),
+      ));
+    }
   }
 
   static String _json(String photoId) => jsonEncode({'p': photoId});
@@ -169,10 +188,23 @@ class ThemePicture extends StatelessWidget {
     return ListenableBuilder(
       listenable: PhotoBook.instance,
       builder: (context, _) {
-        final bytes = PhotoBook.instance.picture(art.photoId);
-        if (bytes == null) return const SizedBox.shrink();
+        final book = PhotoBook.instance;
+        final bytes = book.failed(art.photoId) ? null : book.picture(art.photoId);
+        if (bytes == null) {
+          if (!book.failed(art.photoId)) return const SizedBox.shrink();
+          return Center(
+            child: IconButton(
+                onPressed: () => book.retry(art.photoId),
+                icon: const Icon(Icons.refresh)),
+          );
+        }
         return Image.memory(
           bytes,
+          errorBuilder: (_, _, _) => Center(
+            child: IconButton(
+                onPressed: () => book.retry(art.photoId),
+                icon: const Icon(Icons.refresh)),
+          ),
           fit: BoxFit.cover,
           gaplessPlayback: true,
           opacity: AlwaysStoppedAnimation(opacity),

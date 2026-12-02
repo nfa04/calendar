@@ -132,8 +132,14 @@ class _EventComposerState extends State<_EventComposer> {
         _calendars = all;
         _calendarId = writable.any((c) => c.id == saved) ? saved : null;
       });
-    } catch (_) {
-      // No calendars to choose from; the backend's default is used.
+    } catch (e) {
+      // No list to choose from: the default is used, and she is told so.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(tr(
+                'Your calendars could not be loaded, so the new event goes to the default calendar: {error}',
+                {'error': e}))));
+      }
     }
   }
 
@@ -294,8 +300,12 @@ class _EventComposerState extends State<_EventComposer> {
       });
     } catch (err) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(tr('Could not add event: {error}', {'error': err}))));
+        // Everything she typed is kept in [x]: trying again sends it all.
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(tr('Could not add event: {error}', {'error': err})),
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(label: tr('Try again'), onPressed: () => _create(x)),
+        ));
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -304,12 +314,23 @@ class _EventComposerState extends State<_EventComposer> {
 
   Future<void> _apply(EventEdit x) async {
     setState(() => _saving = true);
+    var saved = false;
     try {
       await widget.onSave!(x);
+      saved = true;
+    } catch (err) {
+      // Kept as it is, with every field, so she can try again.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(tr('Could not change event: {error}', {'error': err})),
+          duration: const Duration(seconds: 10),
+          action: SnackBarAction(label: tr('Try again'), onPressed: () => _apply(x)),
+        ));
+      }
     } finally {
       if (mounted) {
         setState(() => _saving = false);
-        widget.onClose?.call();
+        if (saved) widget.onClose?.call();
       }
     }
   }
@@ -947,24 +968,56 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
         if (mounted) setState(() => _calendars = all);
       }, onError: (_) {});
     } else {
-      _loading = true;
-      service.loadDetails(widget.original!).then((full) {
-        if (!mounted) return;
-        setState(() {
-          _loading = false;
-          final x = full.extras;
-          if (!_touchedReminders) _reminders = x.reminders;
-          if (!_touchedRepeat) _repeat = x.repeat;
-          if (!_touchedBusy) _busy = x.busy ?? true;
-          if (_url.text == _loadedUrl) _url.text = x.url ?? '';
-          _loadedUrl = x.url ?? '';
-          _recurring = full.recurring;
-          _canChangeRepeat = full.canChangeRepeat;
-          _canChangeOccurrence = full.canChangeOccurrence;
-        });
-      });
+      _loadDetails();
     }
   }
+
+  /// Whether the reminders and repeat rule could not be loaded: they are
+  /// then neither shown (as if there were none) nor saved.
+  bool _detailsFailed = false;
+
+  void _loadDetails() {
+    setState(() {
+      _loading = true;
+      _detailsFailed = false;
+    });
+    CalendarService.instance.loadDetails(widget.original!).then((full) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        final x = full.extras;
+        if (!_touchedReminders) _reminders = x.reminders;
+        if (!_touchedRepeat) _repeat = x.repeat;
+        if (!_touchedBusy) _busy = x.busy ?? true;
+        if (_url.text == _loadedUrl) _url.text = x.url ?? '';
+        _loadedUrl = x.url ?? '';
+        _recurring = full.recurring;
+        _canChangeRepeat = full.canChangeRepeat;
+        _canChangeOccurrence = full.canChangeOccurrence;
+      });
+    }, onError: (Object e) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _detailsFailed = true;
+        });
+      }
+    });
+  }
+
+  Widget _detailsFailedNote() => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(children: [
+          Icon(Icons.error_outline, size: 18, color: _mutedColor),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+                tr("The reminders and repeat of this event could not be loaded. They stay as they are."),
+                style: TextStyle(fontSize: 12, color: _mutedColor)),
+          ),
+          TextButton(onPressed: _loadDetails, child: Text(tr('Try again'))),
+        ]),
+      );
 
   @override
   void dispose() {
@@ -1445,8 +1498,12 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
               ),
               const Divider(height: 28),
               if (_loading) const LinearProgressIndicator(minHeight: 2),
-              _reminderRow(),
-              _repeatRow(),
+              if (_detailsFailed && !_touchedReminders && !_touchedRepeat)
+                _detailsFailedNote()
+              else ...[
+                _reminderRow(),
+                _repeatRow(),
+              ],
               _labelled(
                 tr('Show as'),
                 Align(

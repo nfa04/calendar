@@ -177,6 +177,33 @@ void main() {
       });
   });
 
+  testWidgets('nothing goes wrong: her events, new ones and the phone\'s all show',
+      (tester) async {
+    await open(tester);
+    expect(shown('Made on the phone'), findsOneWidget, reason: 'what she had');
+
+    await addOnTuesday(tester, 'Made on the Mac');
+    expect(google.inserted, ['Made on the Mac'], reason: 'it reaches Google');
+    expect(shown('Made on the Mac'), findsOneWidget, reason: 'and shows at once');
+
+    // Added on the phone later; the Mac is left open, untouched.
+    google.events.add({
+      'id': 'p2',
+      'summary': 'Added on the phone later',
+      'start': {'date': _date(monday.add(const Duration(days: 3)))},
+      'end': {'date': _date(monday.add(const Duration(days: 4)))},
+    });
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await settle(tester, wait: const Duration(minutes: 5, seconds: 1));
+    expect(shown('Added on the phone later'), findsOneWidget,
+        reason: 'appears without her doing anything');
+    expect(shown('Made on the Mac'), findsOneWidget);
+    expect(shown('Made on the phone'), findsOneWidget);
+
+    expect(find.textContaining('Calendar problem'), findsNothing,
+        reason: 'no error when nothing is wrong');
+  });
+
   testWidgets('with a second account (iCloud) whose server stalls', (tester) async {
     await open(tester,
         dav: MockClient.streaming((r, body) async => _stalled(207)));
@@ -254,3 +281,6 @@ void main() {
     await afterADay(tester, () => google.dropNextRead = true);
   });
 }
+
+String _date(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';

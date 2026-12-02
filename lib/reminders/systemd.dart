@@ -87,7 +87,8 @@ class SystemdScheduler implements ReminderDelivery {
   Future<void> show(DueReminder r) async {
     await File(p.join(_markers.path, '${r.id}')).create();
     if (_app == null) {
-      await Process.run('notify-send', _notifyArgs(r));
+      final done = await Process.run('notify-send', _notifyArgs(r));
+      if (done.exitCode != 0) throw StateError('notify-send: ${done.stderr}');
       return;
     }
     // Waits for the click without holding up the caller.

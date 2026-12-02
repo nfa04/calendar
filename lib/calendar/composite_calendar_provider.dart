@@ -23,7 +23,13 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
   Iterable<CalendarProvider> get _active => [
         device,
         for (final a in accounts.slots) a.provider,
-      ].where((p) => p.isAvailable);
+      ].where((p) => p.isAvailable || _signedOut(p));
+
+  /// Whether [p] is an account that must sign in again. It stays part of
+  /// the calendar: its saved events show and new events for it are kept
+  /// to be sent after she signs in, rather than going to another account.
+  bool _signedOut(CalendarProvider p) =>
+      accounts.slots.any((a) => a.needsSignIn && identical(a.provider, p));
 
   CalendarProvider _for(String id) {
     final a = accounts.owner(id);
@@ -95,7 +101,8 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
   @override
   Future<bool> hasAccess() async {
     for (final p in _active) {
-      if (await p.hasAccess()) return true;
+      // A signed-out account still has its saved events to show.
+      if (_signedOut(p) || await p.hasAccess()) return true;
     }
     return false;
   }
@@ -104,7 +111,7 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
   Future<bool> requestAccess() async {
     var any = false;
     for (final p in _active) {
-      if (await p.hasAccess() || await p.requestAccess()) any = true;
+      if (_signedOut(p) || await p.hasAccess() || await p.requestAccess()) any = true;
     }
     return any;
   }
@@ -117,6 +124,10 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
   /// without it (its saved events, if any, stand in).
   static Duration accountTimeout = const Duration(seconds: 60);
 
+  /// How long the saved copy of an account may take when its read failed or
+  /// timed out: it must never wait on a stuck send.
+  static Duration fallbackTimeout = const Duration(seconds: 20);
+
   /// Runs [f] on each ready backend, all at once: a slow or stuck account
   /// (a CalDAV server that stalls) must not hold up the others, and one
   /// failing doesn't hide the others. Returns why one failed, if any did.
@@ -127,6 +138,18 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
       for (final p in _active)
         () async {
           try {
+            if (_signedOut(p)) {
+              // Saved copy only, and no message: the notice with its
+              // Sign in button says why.
+              if (fallback != null) {
+                return (await fallback(p).timeout(fallbackTimeout), null);
+              }
+              try {
+                return await f(p);
+              } catch (_) {
+                return (<T>[], null);
+              }
+            }
             if (!await p.hasAccess()) return (<T>[], null);
             // Saved events shown because the server failed come with why.
             return await f(p).timeout(accountTimeout);
@@ -140,19 +163,22 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
             var saved = <T>[];
             if (fallback != null) {
               try {
-                saved = await fallback(p);
+                saved = await fallback(p).timeout(fallbackTimeout);
               } catch (_) {}
             }
             return (saved, why);
           }
         }(),
     ]);
-    String? problem;
+    // Every account's problem is kept (two accounts can fail for different
+    // reasons), the same one only once.
+    final problems = <String>[];
     final out = <T>[];
     for (final (list, why) in answers) {
       out.addAll(list);
-      problem = why ?? problem;
+      if (why != null && !problems.contains(why)) problems.add(why);
     }
+    final problem = problems.isEmpty ? null : problems.join('\n');
     lastError = problem;
     return (out, problem);
   }
@@ -189,9 +215,9 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
     final out = <CalendarEvent>[];
     for (final p in _active) {
       try {
-        if (!await p.hasAccess()) continue;
+        if (!_signedOut(p) && !await p.hasAccess()) continue;
         out.addAll(p is OfflineCalendar
-            ? await p.savedEvents(start, end)
+            ? await p.savedEvents(start, end).timeout(fallbackTimeout)
             : await p.listEvents(start, end));
       } catch (e) {
         debugPrint('Saved events: $e');
@@ -228,11 +254,14 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
       // first, then CalDAV.
       final order = [
         for (final k in [AccountKind.google, AccountKind.caldav])
-          for (final a in accounts.set.where((a) => a.kind == k)) a.provider,
+          for (final a in accounts.slots
+              .where((a) => a.kind == k && (a.isSet || a.needsSignIn)))
+            a.provider,
         device,
       ];
-      for (final p in order.where((p) => p.isAvailable)) {
-        if (await p.hasAccess()) {
+      for (final p in order.where((p) => p.isAvailable || _signedOut(p))) {
+        // A signed-out account keeps its place: the event waits for it.
+        if (_signedOut(p) || await p.hasAccess()) {
           target = p;
           break;
         }

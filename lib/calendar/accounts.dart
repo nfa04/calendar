@@ -34,7 +34,7 @@ class CalendarAccount {
     provider = OfflineCalendar(google!,
         source: google!.sourceKey,
         idPrefix: google!.idPrefix,
-        // The email survives an expired browser token; only signing out
+        // The email survives a refused or expired sign-in; only signing out
         // clears it.
         account: () => google!.email ?? (google!.signedIn ? '?' : null));
     sync = GoogleSyncBackend(google!);
@@ -50,6 +50,15 @@ class CalendarAccount {
 
   /// Whether the account is set up (signed in).
   bool get isSet => dav?.configured ?? google!.signedIn;
+
+  /// An account that is known but must sign in again (Google refused its
+  /// sign-in, or a CalDAV server the password): it keeps its
+  /// saved events and waiting changes until she does (see
+  /// [GoogleCalendarProvider.needsSignIn]).
+  bool get needsSignIn => dav?.needsSignIn ?? google!.needsSignIn;
+
+  /// Changes when the account is signed out, signed in again or removed.
+  Listenable get authChanges => dav?.authChanges ?? google!.authChanges;
 
   String get idPrefix => dav?.idPrefix ?? google!.idPrefix;
 
@@ -83,8 +92,8 @@ class CalendarAccounts extends ChangeNotifier {
     this.newDav,
     this.newGoogle,
   }) {
-    _all.add(CalendarAccount.dav(firstDav ?? CalDavProvider.instance));
-    _all.add(CalendarAccount.google(firstGoogle ?? GoogleCalendarProvider.instance));
+    _adopt(CalendarAccount.dav(firstDav ?? CalDavProvider.instance));
+    _adopt(CalendarAccount.google(firstGoogle ?? GoogleCalendarProvider.instance));
   }
 
   static final CalendarAccounts instance = CalendarAccounts();
@@ -95,6 +104,13 @@ class CalendarAccounts extends ChangeNotifier {
 
   static const _extrasKey = 'extra_accounts';
   final _all = <CalendarAccount>[];
+
+  /// Takes [a] in, passing on when its sign-in changes: whoever listens
+  /// to the accounts (the notice) hears of a refusal found anywhere, at once.
+  void _adopt(CalendarAccount a) {
+    _all.add(a);
+    a.authChanges.addListener(notifyListeners);
+  }
 
   /// All slots, set up or not: CalDAV accounts first, then Google.
   List<CalendarAccount> get slots => [
@@ -114,10 +130,11 @@ class CalendarAccounts extends ChangeNotifier {
   }
 
   /// The account that holds the notebook: the first one that is set up,
-  /// CalDAV before Google.
+  /// CalDAV before Google. One that must sign in again keeps it meanwhile
+  /// (the notebook does not move to another account behind her back).
   CalendarAccount? get notebook {
     for (final a in slots) {
-      if (a.sync.ready) return a;
+      if (a.sync.ready || a.needsSignIn) return a;
     }
     return null;
   }
@@ -132,9 +149,9 @@ class CalendarAccounts extends ChangeNotifier {
       if (_all.any((a) => a.key.endsWith('-$id'))) continue;
       switch (entry.substring(0, i)) {
         case 'caldav':
-          _all.add(CalendarAccount.dav(newDav?.call(id) ?? CalDavProvider(accountId: id)));
+          _adopt(CalendarAccount.dav(newDav?.call(id) ?? CalDavProvider(accountId: id)));
         case 'google':
-          _all.add(CalendarAccount.google(
+          _adopt(CalendarAccount.google(
               newGoogle?.call(id) ?? GoogleCalendarProvider(accountId: id)));
       }
     }
@@ -149,7 +166,9 @@ class CalendarAccounts extends ChangeNotifier {
   /// after it was set up, so cancelling leaves nothing behind.
   CalendarAccount blank(AccountKind kind) {
     for (final a in _all) {
-      if (a.kind == kind && !a.isSet) return a;
+      // (An account that must sign in again keeps its slot: a new account
+      // would take over its saved events and waiting changes.)
+      if (a.kind == kind && !a.isSet && !a.needsSignIn) return a;
     }
     final r = Random.secure();
     final id = List.generate(4, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
@@ -172,7 +191,7 @@ class CalendarAccounts extends ChangeNotifier {
   /// Adds a freshly set up [account] (nothing to do for a first slot).
   Future<void> keep(CalendarAccount account) async {
     if (!_all.contains(account)) {
-      _all.add(account);
+      _adopt(account);
       await _saveExtras();
     }
     notifyListeners();
@@ -187,6 +206,7 @@ class CalendarAccounts extends ChangeNotifier {
     }
     if (account.accountId != null) {
       _all.remove(account);
+      account.authChanges.removeListener(notifyListeners);
       await _saveExtras();
     }
     notifyListeners();
@@ -194,7 +214,7 @@ class CalendarAccounts extends ChangeNotifier {
 
   /// Whether another set-up account is [account]'s duplicate.
   bool isDuplicate(CalendarAccount account, {String? email, String? url, String? user}) {
-    for (final a in set) {
+    for (final a in [...set, ...slots.where((a) => a.needsSignIn)]) {
       if (identical(a, account) || a.kind != account.kind) continue;
       if (a.dav != null &&
           a.dav!.config!.url == url &&

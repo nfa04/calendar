@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:workmanager/workmanager.dart';
 
 import '../calendar/accounts.dart';
@@ -14,6 +15,7 @@ import '../calendar/calendar_service.dart';
 import '../calendar/device_calendar_provider.dart';
 import '../calendar/offline_calendar.dart';
 import '../l10n.dart';
+import '../problems.dart';
 import '../storage/planner_store.dart';
 import 'delivery.dart';
 import 'plan.dart';
@@ -45,7 +47,9 @@ class ReminderSource {
 /// back, when an event, calendar or account changes, every hour while the
 /// app is open, and on iOS and Android from a background task.
 class Reminders extends ChangeNotifier with WidgetsBindingObserver {
-  Reminders._() : events = null;
+  Reminders._()
+      : events = null,
+        readFailed = null;
   static final Reminders instance = Reminders._();
 
   /// For tests: [delivery] and [events] (with the calendars) in place of
@@ -55,6 +59,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     required ReminderDelivery delivery,
     required this.events,
     this.debounce = const Duration(seconds: 2),
+    this.readFailed,
   }) {
     _delivery = delivery;
     _setUp = Future.value(delivery);
@@ -64,6 +69,11 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   @visibleForTesting
   final Future<(List<CalendarEvent>, List<CalendarInfo>)> Function(
       DateTime from, DateTime to)? events;
+
+  /// For tests: whether the read just made failed, with saved events
+  /// standing in (see [CalendarService.readEvents]).
+  @visibleForTesting
+  final bool Function()? readFailed;
 
   /// How long [changed] waits for more changes before planning.
   Duration debounce = const Duration(seconds: 2);
@@ -141,6 +151,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     if (on) {
       allowed = await NotificationPlugin.instance.requestPermission();
       await p.setBool(_askedKey, true);
+      await _permissionResult(allowed);
     }
     if (await enabled()) {
       await _registerTask();
@@ -158,6 +169,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     final d = await _deliveryHere();
     if (d == null) return false;
     final allowed = await NotificationPlugin.instance.requestPermission();
+    await _permissionResult(allowed);
     if (!allowed) return false;
     final now = DateTime.now();
     await d.test(DueReminder(
@@ -208,9 +220,10 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
       final from = DateTime(now.year, now.month, now.day);
       final to = from.add(ReminderRules.horizon + const Duration(days: 1));
       final source = this.events;
-      final (List<CalendarEvent>, List<CalendarInfo>) read;
+      final (List<CalendarEvent>, List<CalendarInfo>, bool) read;
       if (source != null) {
-        read = await source(from, to);
+        final r = await source(from, to);
+        read = (r.$1, r.$2, readFailed?.call() ?? false);
       } else if (background) {
         read = await _readInBackground(from, to);
       } else {
@@ -218,14 +231,14 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
         if (!kIsWeb) await _askOnce();
         read = await _readInApp(from, to);
       }
-      final (all, calendars) = read;
+      final (all, calendars, partial) = read;
       final mine = <String, bool>{};
       final events = <CalendarEvent>[];
       for (final e in all) {
         final s = sourceOf(e.calendarId);
         if (mine[s] ??= await fromApp(s)) events.add(e);
       }
-      await _ledger.load();
+      await _loadLedger();
       final due = planReminders(
         events,
         now: now,
@@ -235,16 +248,66 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
             if (c.defaultReminders != null) c.id: c.defaultReminders!,
         },
       );
+      // Remembered as shown only once it really was.
+      Object? failed;
       for (final r in due.where((r) => !r.at.isAfter(now))) {
-        await d.show(r);
-        _ledger.shown(r);
+        try {
+          await d.show(r);
+          _ledger.shown(r);
+        } catch (e) {
+          failed = e;
+          debugPrint('Reminder not shown: $e');
+        }
       }
-      final coming = [for (final r in due) if (r.at.isAfter(now)) r];
-      await d.replaceAll(coming);
-      if (d.firesWhenClosed) _ledger.handedOver(coming);
+      if (failed != null) {
+        ProblemCenter.instance.report(Problem(
+          id: 'reminders-show',
+          source: 'reminders',
+          message: tr('A reminder could not be shown.'),
+          detail: '$failed',
+        ));
+      } else {
+        ProblemCenter.instance.clear('reminders-show');
+      }
+      // When the read failed and only the saved copy answered, it may not
+      // cover every day: reminders already waiting are left alone rather
+      // than cancelled (the next plan, after a good read, sorts them out).
+      if (!partial) {
+        final coming = [for (final r in due) if (r.at.isAfter(now)) r];
+        await d.replaceAll(coming);
+        if (d.firesWhenClosed) _ledger.handedOver(coming);
+      }
       await _ledger.save(now);
+      ProblemCenter.instance.clear('reminders-plan');
     } catch (e) {
       debugPrint('Reminders not planned: $e');
+      ProblemCenter.instance.report(Problem(
+        id: 'reminders-plan',
+        source: 'reminders',
+        message: tr('Reminders could not be planned. Your events are fine; reminders may be missing.'),
+        detail: '$e',
+      ));
+    }
+  }
+
+  /// Loads the record of shown reminders; one that can't be read is
+  /// started afresh (a reminder may then show twice) and she is told.
+  Future<void> _loadLedger() async {
+    try {
+      await _ledger.load();
+      ProblemCenter.instance.clear('reminders-ledger');
+    } catch (e) {
+      debugPrint('Reminder record reset: $e');
+      _ledger.reset();
+      try {
+        await _ledger.save(DateTime.now());
+      } catch (_) {}
+      ProblemCenter.instance.report(Problem(
+        id: 'reminders-ledger',
+        source: 'reminders',
+        message: tr('The record of shown reminders was damaged and was reset. A reminder may show twice.'),
+        detail: '$e',
+      ));
     }
   }
 
@@ -275,7 +338,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   /// reads and writes the same record).
   void _shownInApp(DueReminder r) {
     _running = _running.then((_) async {
-      await _ledger.load();
+      await _loadLedger();
       _ledger.shown(r);
       await _ledger.save(DateTime.now());
     }).catchError((_) {});
@@ -343,29 +406,71 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   /// Asks for permission the first time there is something to remind of.
   Future<void> _askOnce() async {
     final p = await SharedPreferences.getInstance();
-    if (p.getBool(_askedKey) ?? false) return;
+    if (p.getBool(_askedKey) ?? false) {
+      // Refused before: asks again only where that doesn't show a dialog
+      // (it may have been allowed in the system settings since).
+      if (p.getBool(_deniedKey) ?? false) {
+        await _permissionResult(await NotificationPlugin.instance.requestPermission());
+      }
+      return;
+    }
     await p.setBool(_askedKey, true);
-    await NotificationPlugin.instance.requestPermission();
+    await _permissionResult(await NotificationPlugin.instance.requestPermission());
+  }
+
+  static const _deniedKey = 'reminder_permission_denied';
+
+  /// Keeps what the permission question answered: a lasting problem while
+  /// notifications are not allowed.
+  Future<void> _permissionResult(bool allowed) async {
+    try {
+      await (await SharedPreferences.getInstance()).setBool(_deniedKey, !allowed);
+    } catch (_) {}
+    if (allowed) {
+      ProblemCenter.instance.clear('reminders-permission');
+      return;
+    }
+    // iOS and macOS have a page for it; elsewhere only the message.
+    final url = kIsWeb
+        ? null
+        : switch (defaultTargetPlatform) {
+            TargetPlatform.iOS => 'app-settings:',
+            TargetPlatform.macOS =>
+              'x-apple.systempreferences:com.apple.Notifications-Settings.extension',
+            _ => null,
+          };
+    ProblemCenter.instance.report(Problem(
+      id: 'reminders-permission',
+      source: 'reminders',
+      message: tr('Reminders are off: notifications are not allowed'),
+      actionLabel: url == null ? null : tr('Open settings'),
+      action: url == null ? null : () async {
+        await launchUrl(Uri.parse(url));
+      },
+      dismissible: false,
+    ));
   }
 
   /// The events shown in the app (saved ones when offline), and the
   /// calendars for their default reminders.
-  Future<(List<CalendarEvent>, List<CalendarInfo>)> _readInApp(
+  /// The last is whether a read failed and saved events stood in.
+  Future<(List<CalendarEvent>, List<CalendarInfo>, bool)> _readInApp(
       DateTime from, DateTime to) async {
-    final events = await CalendarService.instance.listEvents(from, to);
+    final r = await CalendarService.instance.readEvents(from, to);
+    final events = r.events;
     List<CalendarInfo> calendars;
     try {
       calendars = await CalendarService.instance.listCalendars();
     } catch (_) {
       calendars = const []; // Only the defaults are missed.
     }
-    return (events, calendars);
+    return (events, calendars, r.problem != null);
   }
 
   /// The events of the sources this app reminds of, straight from the
   /// servers and the device, without the calendars the user switched off.
   /// Throws when an account can't be read.
-  Future<(List<CalendarEvent>, List<CalendarInfo>)> _readInBackground(
+  Future<(List<CalendarEvent>, List<CalendarInfo>, bool)> _readInBackground(
       DateTime from, DateTime to) async {
     final events = <CalendarEvent>[];
     final calendars = <CalendarInfo>[];
@@ -396,7 +501,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     for (final e in events) {
       if (await CalendarService.instance.isCalendarVisible(e.calendarId)) visible.add(e);
     }
-    return (visible, calendars);
+    return (visible, calendars, false);
   }
 
   Future<void> _registerTask() async {
@@ -443,6 +548,11 @@ class _Ledger {
         };
     _shown = read(m['s']);
     _handed = read(m['h']);
+  }
+
+  void reset() {
+    _shown = {};
+    _handed = {};
   }
 
   void shown(DueReminder r) => _shown[r.id] = r.at.millisecondsSinceEpoch;

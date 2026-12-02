@@ -13,6 +13,9 @@ import 'effects_settings.dart';
 import 'version.dart';
 import 'export/export_style.dart';
 import 'style_card.dart';
+import 'signed_out_banner.dart';
+import 'status_line.dart';
+import 'problems.dart';
 import 'sync/sync_engine.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
@@ -65,7 +68,7 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = tr('Could not load calendars.');
+        _error = tr('Could not load calendars: {error}', {'error': '$e'});
         _loading = false;
       });
     }
@@ -101,8 +104,15 @@ class _SettingsPageState extends State<SettingsPage> {
         title: Text(tr('Settings'),
             style: TextStyle(fontWeight: FontWeight.w300)),
       ),
-      body: ListView(
+      body: Column(children: [
+        // Stays above the list, so it is seen however far she has scrolled.
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 16),
+          child: Column(children: [SignedOutBanner(), StatusLine()]),
+        ),
+        Expanded(child: ListView(
         children: [
+          const _ProblemsSection(),
           const _ThemeSection(),
           const _MonthViewSection(),
           const _EffectsSection(),
@@ -131,7 +141,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 style: const TextStyle(fontSize: 12, color: Color(0xFF9A9A9F))),
           ),
         ],
-      ),
+      )),
+      ]),
     );
   }
 
@@ -473,10 +484,27 @@ class _AccountsSection extends StatefulWidget {
 }
 
 class _AccountsSectionState extends State<_AccountsSection> {
-  final _accounts = CalendarAccounts.instance;
+  final _accounts = CalendarService.instance.accounts;
 
   /// The Google account being signed in, so the tap can cancel it.
   CalendarAccount? _signingIn;
+
+  // An account signed out (or in again) while Settings is open shows at once.
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _accounts.addListener(_refresh);
+  }
+
+  @override
+  void dispose() {
+    _accounts.removeListener(_refresh);
+    super.dispose();
+  }
 
   void _changed() {
     if (!mounted) return;
@@ -506,14 +534,7 @@ class _AccountsSectionState extends State<_AccountsSection> {
   }
 
   Future<void> _signInAgain(CalendarAccount account) async {
-    String? problem;
-    try {
-      await account.google!.signIn();
-    } on CalendarException catch (e) {
-      problem = e.message;
-    } catch (e) {
-      problem = tr('Google sign-in failed: {error}', {'error': '$e'});
-    }
+    final problem = await AccountSetup.signInAgain(account, context);
     if (!mounted) return;
     if (problem != null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(problem)));
@@ -540,27 +561,36 @@ class _AccountsSectionState extends State<_AccountsSection> {
                   fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
         ),
         for (final a in _accounts.slots)
-          if (a.isSet || (a.google?.needsSignIn ?? false))
+          if (a.isSet || a.needsSignIn)
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
             leading: Icon(a.dav != null
                 ? Icons.cloud_sync_outlined
                 : Icons.event_outlined),
             title: Text(a.label),
-            subtitle: Text(a.google?.needsSignIn ?? false
+            subtitle: Text(a.needsSignIn
                 ? tr('Signed out. Tap to sign in again.')
                 : a.google?.lastError ?? a.detail),
             isThreeLine: a.google?.lastError != null &&
-                !(a.google?.needsSignIn ?? false),
-            onTap: a.dav != null
-                ? () => _addCalDav(a)
-                : (a.google?.needsSignIn ?? false)
-                    ? () => _signInAgain(a)
+                !a.needsSignIn,
+            onTap: a.needsSignIn
+                ? () => _signInAgain(a)
+                : a.dav != null
+                    ? () => _addCalDav(a)
                     : null,
-            trailing: IconButton(
-                tooltip: a.dav != null ? tr('Remove account') : tr('Sign out'),
-                icon: const Icon(Icons.close),
-                onPressed: () => _remove(a)),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (a.needsSignIn)
+                  TextButton(
+                      onPressed: () => _signInAgain(a),
+                      child: Text(tr('Sign in again'))),
+                IconButton(
+                    tooltip: a.dav != null ? tr('Remove account') : tr('Sign out'),
+                    icon: const Icon(Icons.close),
+                    onPressed: () => _remove(a)),
+              ],
+            ),
           ),
         ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 24),
@@ -930,6 +960,38 @@ class _InvitesSectionState extends State<_InvitesSection> {
 /// For each source of events (the device's calendars, each account):
 /// whether this app reminds of its events, or the source's own app. Also
 /// what this device can do with reminders, and a test.
+/// Everything that is wrong right now (same list as the status line); empty
+/// when all is well, so then it isn't there at all.
+class _ProblemsSection extends StatelessWidget {
+  const _ProblemsSection();
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        ProblemCenter.instance,
+        ConnectionStatus.instance,
+      ]),
+      builder: (context, _) {
+        if (StatusEntry.current().isEmpty) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr('PROBLEMS'),
+                  style: const TextStyle(
+                      fontSize: 12, letterSpacing: 1.2, color: Color(0xFF9A9A9F))),
+              const SizedBox(height: 4),
+              const ProblemList(),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _RemindersSection extends StatefulWidget {
   const _RemindersSection();
 

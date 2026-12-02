@@ -16,6 +16,7 @@ import 'google_web_auth.dart';
 import 'models.dart';
 import 'net_errors.dart';
 import '../l10n.dart';
+import '../problems.dart';
 
 /// The one Google OAuth client the app signs in with, from the Google Cloud
 /// console (see docs/google-calendar.md): a "Desktop app" client, used on every
@@ -104,15 +105,34 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   DateTime? _expires;
   List<CalendarInfo>? _calendars;
   DateTime? _calendarsAt;
+
+  /// The id (with prefix) of the calendarList entry Google marks `primary`.
+  String? _primaryId;
   Future<String>? _refreshing;
   HttpServer? _listener;
 
-  static bool get _phone => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+  /// Changes when the sign-in is lost, renewed or removed.
+  final authChanges = AuthSignal();
+
+  /// For tests: act as a phone ('android' or 'ios') on any machine.
+  @visibleForTesting
+  static String? phoneOverride;
+
+  /// For tests: the plugin that signs in on phones.
+  @visibleForTesting
+  static FlutterAppAuth Function() appAuth = FlutterAppAuth.new;
+
+  static bool get _phone =>
+      phoneOverride != null || (!kIsWeb && (Platform.isAndroid || Platform.isIOS));
+  static bool get _android =>
+      phoneOverride != null ? phoneOverride == 'android' : Platform.isAndroid;
 
   /// The client id this platform signs in with.
-  String get _activeClientId => _phone
-      ? (Platform.isAndroid ? GoogleOAuthConfig.androidClientId : GoogleOAuthConfig.iosClientId)
-      : clientId;
+  String get _activeClientId {
+    if (!_phone) return clientId;
+    final id = _android ? GoogleOAuthConfig.androidClientId : GoogleOAuthConfig.iosClientId;
+    return id.isEmpty && phoneOverride != null ? clientId : id;
+  }
 
   /// Whether this build can sign in to Google at all (client id filled in).
   bool get supported => kIsWeb
@@ -125,9 +145,20 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   /// and signing in again is the only way to renew it.
   bool get signedIn => kIsWeb ? _webTokenValid : _refreshToken != null;
 
-  /// In the browser: the account is known but its hour is up, so it must
-  /// sign in again, on a tap (it leaves the app for Google's page).
-  bool get needsSignIn => kIsWeb && _email != null && !signedIn;
+  /// The account is known (its email is kept) but has no working sign-in: in
+  /// the browser its hour is up; elsewhere Google refused the saved sign-in
+  /// (access revoked, unused for months) or it could not be read. The
+  /// account stays, with its saved events and waiting changes, until she
+  /// signs in again, on a tap (it leaves the app for Google's page).
+  /// Only signing out herself forgets the account.
+  bool get needsSignIn => _email != null && !signedIn;
+
+  /// Why the sign-in was lost, for the notice: 'revoked' (Google ended it),
+  /// 'refused' (Google refused it for another reason) or 'scope' (calendar
+  /// access was not allowed). Null: not known (it was lost or damaged).
+  String? get signOutReason => _signOutReason;
+  String? _signOutReason;
+  String get _kReason => 'google_signout_reason$_sfx';
 
   bool get _webTokenValid =>
       _accessToken != null && (_expires?.isAfter(DateTime.now()) ?? false);
@@ -143,8 +174,16 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    _refreshToken = p.getString(_kRefresh);
-    _email = p.getString(_kEmail);
+    // Saved data that is damaged (not text, empty) counts as missing: with
+    // the email still there that is "sign in again", not a crash.
+    String? text(String key) {
+      final v = p.get(key);
+      return v is String && v.isNotEmpty ? v : null;
+    }
+
+    _refreshToken = text(_kRefresh);
+    _email = text(_kEmail);
+    _signOutReason = text(_kReason);
     _accessToken = null;
     _expires = null;
     _calendars = null;
@@ -178,7 +217,9 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       'response_type': 'token',
       'scope': GoogleOAuthConfig.scopes.where((s) => s != 'openid').join(' '),
       'state': state,
-      'prompt': 'select_account',
+      // (Asks for the permissions again, so a calendar permission she
+      // unticked before is offered once more.)
+      'prompt': 'select_account consent',
     });
     await beforeWebSignIn?.call();
     return webAuthRedirect(
@@ -203,17 +244,22 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     if (q['state'] != state || q['access_token'] == null) {
       throw const CalendarException('Google sign-in failed (state mismatch).');
     }
-    _storeAccess({'access_token': q['access_token'], 'expires_in': int.tryParse(q['expires_in'] ?? '')});
-    _calendars = null;
+    final token = q['access_token']!;
+    String? email;
     try {
       final r = await _client.get(Uri.https('www.googleapis.com', '/oauth2/v3/userinfo'),
-          headers: {'Authorization': 'Bearer $_accessToken'});
-      _email = (jsonDecode(r.body) as Map)['email'] as String?;
+          headers: {'Authorization': 'Bearer $token'});
+      email = (jsonDecode(r.body) as Map)['email'] as String?;
     } catch (_) {}
+    if (!_hasCalendarScope(q['scope']?.split(' '))) await _scopeMissing(email);
+    _storeAccess({'access_token': token, 'expires_in': int.tryParse(q['expires_in'] ?? '')});
+    _email = email;
+    _calendars = null;
     final p = await SharedPreferences.getInstance();
     await p.setString(_kWebToken, _accessToken!);
     await p.setInt(_kWebExpires, _expires!.millisecondsSinceEpoch);
     if (_email != null) await p.setString(_kEmail, _email!);
+    await _signedInNow();
     return true;
   }
 
@@ -222,11 +268,11 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   Future<bool> _signInPhone() async {
     final id = _activeClientId;
     // Android clients redirect to "<package name>:/"; iOS ones to the reversed id.
-    final scheme = Platform.isAndroid
+    final scheme = _android
         ? 'org.nfa04.calendar'
         : 'com.googleusercontent.apps.${id.replaceAll('.apps.googleusercontent.com', '')}';
     try {
-      final r = await FlutterAppAuth().authorizeAndExchangeCode(AuthorizationTokenRequest(
+      final r = await appAuth().authorizeAndExchangeCode(AuthorizationTokenRequest(
         id,
         '$scheme:/oauth2redirect',
         serviceConfiguration: AuthorizationServiceConfiguration(
@@ -242,6 +288,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
             'Google did not return a long-lived sign-in. Remove the app under '
             'myaccount.google.com/permissions and try again.');
       }
+      if (!_hasCalendarScope(r.scopes)) await _scopeMissing(_emailFrom(r.idToken));
       _refreshToken = refresh;
       _storeAccess({
         'access_token': r.accessToken,
@@ -252,6 +299,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       final p = await SharedPreferences.getInstance();
       await p.setString(_kRefresh, refresh);
       if (_email != null) await p.setString(_kEmail, _email!);
+      await _signedInNow();
       return true;
     } on PlatformException catch (e) {
       // Returning from the browser without the redirect reaching the app also
@@ -363,6 +411,9 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
             'Google did not return a long-lived sign-in. Remove the app under '
             'myaccount.google.com/permissions and try again.');
       }
+      if (!_hasCalendarScope((tokens['scope'] as String?)?.split(' '))) {
+        await _scopeMissing(_emailFrom(tokens['id_token'] as String?));
+      }
       _refreshToken = refresh;
       _storeAccess(tokens);
       _email = _emailFrom(tokens['id_token'] as String?);
@@ -370,6 +421,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       final p = await SharedPreferences.getInstance();
       await p.setString(_kRefresh, refresh);
       if (_email != null) await p.setString(_kEmail, _email!);
+      await _signedInNow();
       return true;
     } finally {
       if (identical(_listener, server)) _listener = null;
@@ -392,13 +444,15 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
 
   Future<void> signOut() async {
     final token = kIsWeb ? _accessToken : _refreshToken;
-    _refreshToken = _accessToken = _email = _expires = null;
+    _refreshToken = _accessToken = _email = _expires = _signOutReason = null;
     _calendars = null;
     final p = await SharedPreferences.getInstance();
     await p.remove(_kRefresh);
     await p.remove(_kEmail);
+    await p.remove(_kReason);
     await p.remove(_kWebToken);
     await p.remove(_kWebExpires);
+    authChanges.fire();
     if (token != null) {
       // Revoke so the app also disappears from the account's permissions.
       try {
@@ -407,6 +461,56 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       } catch (_) {}
     }
   }
+
+  /// Google refused the saved sign-in: drops the token (so nothing more is
+  /// asked of Google) but keeps the email, so the account stays and says it
+  /// must sign in again, after a restart too. Unlike [signOut], which she
+  /// asks for and which forgets the account.
+  /// [reason] is kept (also after a restart) for the notice, see
+  /// [signOutReason]. Tells the listeners, so the notice shows at once.
+  Future<void> _signInRefused([String reason = 'revoked']) async {
+    _refreshToken = _accessToken = _expires = null;
+    _calendars = null;
+    _signOutReason = reason;
+    final p = await SharedPreferences.getInstance();
+    await p.remove(_kRefresh);
+    await p.remove(_kWebToken);
+    await p.remove(_kWebExpires);
+    await p.setString(_kReason, reason);
+    authChanges.fire();
+  }
+
+  /// A sign-in just worked: no reason to be signed out any more.
+  Future<void> _signedInNow() async {
+    _signOutReason = null;
+    final p = await SharedPreferences.getInstance();
+    await p.remove(_kReason);
+    authChanges.fire();
+  }
+
+  /// Whether the permissions Google granted include the calendar ([scopes]
+  /// null: not told, so assume so). She can untick it on the consent page.
+  static bool _hasCalendarScope(Iterable<String>? scopes) =>
+      scopes == null ||
+      scopes.any((s) => s == 'https://www.googleapis.com/auth/calendar');
+
+  /// A sign-in came back without calendar access: says so at once. An
+  /// account known before stays, signed out for this reason; a new one is
+  /// not kept at all.
+  Future<Never> _scopeMissing(String? email) async {
+    final who = email ?? _email ?? tr('Google account');
+    await _signInRefused('scope');
+    throw CalendarException(tr(
+        "Calendar access wasn't allowed for {account}. Sign in again and tick 'See and edit your calendars'.",
+        {'account': who}));
+  }
+
+  /// What a change or read finds while signed out: it waits (or the saved
+  /// copy stands in) instead of failing, and the notice says why.
+  static CalendarException _signedOutError() => CalendarException(
+      tr('Google access has expired. Sign in again in Settings.'),
+      offline: true,
+      noConnection: true);
 
   static String? _emailFrom(String? idToken) {
     try {
@@ -419,7 +523,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   }
 
   /// POSTs to Google's token endpoint; throws on failure, with `invalid_grant`
-  /// (revoked, or unused for six months) signing out first.
+  /// (revoked, or unused for six months) dropping the sign-in first.
   Future<Map<String, dynamic>> _tokenRequest(Map<String, String> params) async {
     http.Response? response;
     Object? failure;
@@ -440,6 +544,8 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
         break; // another wait of the same length won't help
       } catch (e) {
         failure = e;
+        // No connection at all (host lookup failed): waiting won't help.
+        if (isNoConnection(e)) break;
       }
     }
     if (response == null) {
@@ -469,11 +575,16 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
               {'status': res.statusCode}),
           offline: true);
     }
-    if (json['error'] == 'invalid_grant' && params['grant_type'] == 'refresh_token') {
-      await signOut();
-      throw CalendarException(
-          tr('Google access has expired ({error}). Sign in again in Settings.',
-              {'error': json['error_description'] ?? 'invalid_grant'}));
+    if (params['grant_type'] == 'refresh_token' &&
+        res.statusCode >= 400 &&
+        res.statusCode < 500 &&
+        res.statusCode != 408) {
+      // Google will not renew the sign-in: revoked (invalid_grant), or the
+      // app's client is no longer accepted, or any other refusal. The
+      // account stays (see [_signInRefused]); the notice with its Sign in
+      // button says it, so this is not a message of its own.
+      await _signInRefused(json['error'] == 'invalid_grant' ? 'revoked' : 'refused');
+      throw _signedOutError();
     }
     throw CalendarException(
         tr('Google sign-in failed: {error}',
@@ -494,17 +605,15 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     }
     if (kIsWeb) {
       _accessToken = null;
-      throw CalendarException(
-          tr('Google access has expired. Sign in again in Settings.'));
+      authChanges.fire(); // the hour is up: the notice shows at once
+      throw _signedOutError();
     }
     return _refreshing ??= _refresh().whenComplete(() => _refreshing = null);
   }
 
   Future<String> _refresh() async {
     final refresh = _refreshToken;
-    if (refresh == null) {
-      throw const CalendarException('Not signed in to Google.');
-    }
+    if (refresh == null) throw _signedOutError();
     final tokens =
         await _tokenRequest({'grant_type': 'refresh_token', 'refresh_token': refresh});
     _storeAccess(tokens);
@@ -560,6 +669,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       return cached;
     }
     final out = <CalendarInfo>[];
+    String? primary;
     String? page;
     do {
       final json = await _send('GET', '/users/me/calendarList',
@@ -568,6 +678,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
         final m = c as Map<String, dynamic>;
         if (m['deleted'] == true) continue;
         if (m['summary'] == dataCalendarName) continue; // the notebook's storage
+        if (m['primary'] == true) primary = '$idPrefix${m['id']}';
         final role = m['accessRole'] as String? ?? 'reader';
         out.add(CalendarInfo(
           id: '$idPrefix${m['id']}',
@@ -581,6 +692,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       page = json['nextPageToken'] as String?;
     } while (page != null);
     _calendars = out;
+    _primaryId = primary;
     _calendarsAt = DateTime.now();
     return out;
   }
@@ -588,10 +700,13 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   @override
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
     final calendars = await listCalendars();
+    final skipped = [0];
     final results = await Future.wait([
       for (final c in calendars)
-        _eventsIn(c, start, end).then<Object>((l) => l, onError: (Object e) => e),
+        _eventsIn(c, start, end, skipped)
+            .then<Object>((l) => l, onError: (Object e) => e),
     ]);
+    _reportSkipped(skipped[0]);
     // One broken calendar (a shared one that was removed, say) must not hide
     // the others; but it must not pass for an empty one either, or its
     // events would vanish without a word (and the saved copy with them).
@@ -622,8 +737,26 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     );
   }
 
+  /// Says how many events Google sent that could not be read (cleared by
+  /// the next read where none was).
+  void _reportSkipped(int n) {
+    final id = 'google-unreadable-events-$sourceKey';
+    if (n == 0) {
+      ProblemCenter.instance.clear(id);
+      return;
+    }
+    ProblemCenter.instance.report(Problem(
+      id: id,
+      source: 'calendar',
+      message: n == 1
+          ? tr('1 event could not be shown.')
+          : tr('{n} events could not be shown.', {'n': n}),
+    ));
+  }
+
   Future<List<CalendarEvent>> _eventsIn(
-      CalendarInfo cal, DateTime start, DateTime end) async {
+      CalendarInfo cal, DateTime start, DateTime end,
+      [List<int>? skipped]) async {
     final out = <CalendarEvent>[];
     String? page;
     do {
@@ -643,6 +776,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
           if (ev != null) out.add(ev);
         } catch (err) {
           debugPrint('Google: skipped an event in ${cal.name}: $err');
+          if (skipped != null) skipped[0]++;
         }
       }
       page = json['nextPageToken'] as String?;
@@ -759,6 +893,10 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   Future<CalendarEvent> loadDetails(CalendarEvent event) async {
     final path = '/calendars/${_enc(event.calendarId)}/events/';
     final m = await _send('GET', '$path${Uri.encodeComponent(event.id)}');
+    // A deleted event (or occurrence) can still be fetched, as cancelled.
+    if (m['status'] == 'cancelled') {
+      throw const CalendarException('This event was deleted (410).');
+    }
     var e = parseEvent(m, event.calendarId) ?? event;
     // An occurrence of a repeating event: the rule is on the series.
     final series = m['recurringEventId'] as String?;
@@ -810,23 +948,109 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     EventExtras extras = const EventExtras(),
   }) async {
     final cal = calendarId ?? await _defaultCalendar();
-    final json = await _send('POST', '/calendars/${_enc(cal)}/events',
-        body: {
-          'summary': title,
-          if (description != null && description.isNotEmpty) 'description': description,
-          if (location != null && location.isNotEmpty) 'location': location,
-          if (attendees.isNotEmpty) 'attendees': _attendees(attendees),
-          ...extrasFields(extras),
-          if (extras.repeat != null && extras.repeat!.isNotEmpty) ...{
-            'recurrence': ['RRULE:${extras.repeat}'],
-            ...await _zoned(timeFields(start, end, isAllDay)),
-          } else
-            ...timeFields(start, end, isAllDay),
-        },
-        // Invitations go out to the guests, like in Google's own app.
-        query: {if (attendees.isNotEmpty) 'sendUpdates': 'all'});
+    final body = <String, Object?>{
+      'summary': title,
+      if (description != null && description.isNotEmpty) 'description': description,
+      if (location != null && location.isNotEmpty) 'location': location,
+      if (attendees.isNotEmpty) 'attendees': _attendees(attendees),
+      ...extrasFields(extras),
+      if (extras.repeat != null && extras.repeat!.isNotEmpty) ...{
+        'recurrence': ['RRULE:${extras.repeat}'],
+        ...await _zoned(timeFields(start, end, isAllDay)),
+      } else
+        ...timeFields(start, end, isAllDay),
+    };
+    // The id chosen on this device: sending the same create twice (the
+    // answer to the first was lost) makes one event.
+    final id = clientEventId(extras.newId);
+    if (id != null) body['id'] = id;
+    // Invitations go out to the guests, like in Google's own app.
+    final query = {if (attendees.isNotEmpty) 'sendUpdates': 'all'};
+
+    Future<({int status, Map<String, dynamic> json, String error, String body})>
+        post(String c) async {
+      final r = await api('POST', '/calendars/${_enc(c)}/events',
+          body: body, query: query);
+      // Already there: the first send got through.
+      if (r.status == 409 && id != null) {
+        return (status: 200, json: {'id': id}, error: '', body: '');
+      }
+      return r;
+    }
+
+    var r = await post(cal);
+    String? usedInstead;
+    if ((r.status == 404 || (r.status == 403 && !_isBusy(r.body))) &&
+        await _isSavedDefault(cal)) {
+      // The saved default calendar is gone or read-only: her own (primary)
+      // calendar takes the event, and she is told.
+      final primary = await _primaryCalendar();
+      if (primary != null && _enc(primary) != _enc(cal)) {
+        final again = await post(primary);
+        if (again.status >= 200 && again.status < 300) {
+          r = again;
+          usedInstead = primary;
+        }
+      }
+    }
+    if (r.status < 200 || r.status >= 300) {
+      lastError = r.error;
+      throw _failure(r);
+    }
+    lastError = null;
     _calendars = null;
-    return json['id'] as String;
+    final defaultProblem = 'default-calendar-$sourceKey';
+    if (usedInstead != null) {
+      ProblemCenter.instance.report(Problem(
+        id: defaultProblem,
+        source: 'calendar',
+        message: tr(
+            'Your default calendar "{name}" could not be used; saved in "{other}" instead.',
+            {
+              'name': await _calendarName(cal),
+              'other': await _calendarName(usedInstead),
+            }),
+      ));
+    } else if (await _isSavedDefault(cal)) {
+      ProblemCenter.instance.clear(defaultProblem);
+    }
+    return r.json['id'] as String;
+  }
+
+  /// Google accepts client ids of a-v and 0-9, 5 to 1024 characters. Others
+  /// are written in hex, so any id the device chose can be sent.
+  @visibleForTesting
+  static String? clientEventId(String? id) {
+    if (id == null || id.isEmpty) return null;
+    if (RegExp(r'^[a-v0-9]{5,1024}$').hasMatch(id)) return id;
+    final hex = utf8
+        .encode(id)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return hex.padRight(5, '0');
+  }
+
+  Future<bool> _isSavedDefault(String cal) async {
+    try {
+      final saved = (await SharedPreferences.getInstance()).getString('default_calendar_id');
+      return saved != null && _enc(saved) == _enc(cal);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String?> _primaryCalendar() async {
+    await listCalendars();
+    return _primaryId ?? (_email == null ? null : '$idPrefix$_email');
+  }
+
+  Future<String> _calendarName(String id) async {
+    try {
+      for (final c in await listCalendars()) {
+        if (_enc(c.id) == _enc(id)) return c.name;
+      }
+    } catch (_) {}
+    return id.startsWith(idPrefix) ? id.substring(idPrefix.length) : id;
   }
 
   @override
@@ -890,8 +1114,20 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   }
 
   @override
-  Future<void> deleteEvent(CalendarEvent event) => _send('DELETE',
-      '/calendars/${_enc(event.calendarId)}/events/${Uri.encodeComponent(event.id)}');
+  Future<void> deleteEvent(CalendarEvent event) async {
+    final r = await api('DELETE',
+        '/calendars/${_enc(event.calendarId)}/events/${Uri.encodeComponent(event.id)}');
+    // Gone already (a re-sent delete whose first answer was lost): done.
+    if (r.status == 404 || r.status == 410) {
+      lastError = null;
+      return;
+    }
+    if (r.status < 200 || r.status >= 300) {
+      lastError = r.error;
+      throw _failure(r);
+    }
+    lastError = null;
+  }
 
   /// Google's id without our prefix, URL-safe (ids contain `@` and `#`).
   String _enc(String id) =>
@@ -903,9 +1139,13 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     if (writable.isEmpty) {
       throw const CalendarException('No Google calendar you can add events to.');
     }
-    // The primary calendar's id is the account's email address.
+    // Google marks her own calendar `primary`; its id is usually her email.
+    final byFlag = writable.where((c) => c.id == _primaryId);
+    if (byFlag.isNotEmpty) return byFlag.first.id;
+    final mail = _email?.toLowerCase();
     return writable
-        .firstWhere((c) => c.id == '$idPrefix$_email', orElse: () => writable.first)
+        .firstWhere((c) => c.id.toLowerCase() == '$idPrefix$mail'.toLowerCase(),
+            orElse: () => writable.first)
         .id;
   }
 
@@ -930,16 +1170,53 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       {Map<String, String>? query, Map<String, Object?>? body}) async {
     final r = await api(method, path, query: query, body: body);
     if (r.status >= 200 && r.status < 300) return r.json;
-    // Rate limited or Google having trouble: try again later, don't give up
-    // on the change.
-    throw CalendarException(r.error,
-        offline: r.status == 429 || r.status == 408 || r.status >= 500);
+    throw _failure(r);
+  }
+
+  bool _isBusy(String body) => _reasons(body).any(_busyReasons.contains);
+
+  /// Rate limited or Google having trouble: try again later, don't give up
+  /// on the change.
+  CalendarException _failure(({int status, Map<String, dynamic> json, String error, String body}) r) =>
+      CalendarException(r.error,
+          offline: r.status == 429 ||
+              r.status == 408 ||
+              r.status >= 500 ||
+              (r.status == 403 && _isBusy(r.body)));
+
+  /// Google's reasons for a 403 that mean the calendar access was not
+  /// allowed (not the same as a calendar she may not change).
+  static const _scopeReasons = {'insufficientPermissions', 'ACCESS_TOKEN_SCOPE_INSUFFICIENT'};
+
+  /// 403s that only mean "too much just now": wait and try again.
+  static const _busyReasons = {
+    'rateLimitExceeded',
+    'userRateLimitExceeded',
+    'quotaExceeded',
+    'dailyLimitExceeded',
+    'RATE_LIMIT_EXCEEDED',
+  };
+
+  /// The reasons in a Google error answer (`errors[].reason`, and
+  /// `details[].reason` of the newer format).
+  static Set<String> _reasons(String body) {
+    try {
+      final e = (jsonDecode(body) as Map)['error'] as Map;
+      return {
+        for (final list in [e['errors'], e['details']])
+          if (list is List)
+            for (final x in list)
+              if (x is Map && x['reason'] is String) x['reason'] as String,
+      };
+    } catch (_) {
+      return const {};
+    }
   }
 
   /// One API call; any HTTP status comes back as a result (only network and
   /// sign-in problems throw). Used by the notebook sync, which needs to tell
   /// 404 and 409 apart.
-  Future<({int status, Map<String, dynamic> json, String error})> api(
+  Future<({int status, Map<String, dynamic> json, String error, String body})> api(
       String method, String path,
       {Map<String, String>? query, Map<String, Object?>? body, Uri? base}) async {
     final root = base ?? _api;
@@ -979,9 +1256,22 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
             offline: true,
             noConnection: isNoConnection(e));
       }
-      if (res.statusCode == 401 && attempt == 0) {
-        _accessToken = null; // expired early: refresh once and retry
+      if (res.statusCode == 401 && attempt < 2) {
+        // Expired early: renew and try again. A 401 right after a renewed
+        // token can still be a stray one, so it is tried on a second fresh
+        // token before the sign-in counts as lost.
+        _accessToken = null;
         continue;
+      }
+      if (res.statusCode == 401 && base == null && attempt >= 2) {
+        // Two fresh tokens in a row refused: the sign-in is no good.
+        await _signInRefused('refused');
+        throw _signedOutError();
+      }
+      if (res.statusCode == 403 && base == null && _reasons(res.body).any(_scopeReasons.contains)) {
+        // Calendar access was not allowed on the consent page.
+        await _signInRefused('scope');
+        throw _signedOutError();
       }
       var json = const <String, dynamic>{};
       if (res.statusCode >= 200 && res.statusCode < 300 && res.body.isNotEmpty) {
@@ -994,7 +1284,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
               offline: true);
         }
       }
-      return (status: res.statusCode, json: json, error: _error(res));
+      return (status: res.statusCode, json: json, error: _error(res), body: res.body);
     }
   }
 

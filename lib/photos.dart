@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:image/image.dart' as im;
 
 import 'l10n.dart';
+import 'problems.dart';
 import 'storage/planner_store.dart';
 import 'sync/sync_engine.dart';
 import 'theme_settings.dart';
@@ -106,10 +107,40 @@ class PhotoBook extends ChangeNotifier {
   Future<void> attach(PlannerStore store) async {
     _store = store;
     _placements.clear();
+    var unreadable = 0;
     (await store.loadPhotoMeta()).forEach((id, json) {
       final p = PhotoPlacement.fromJson(id, json);
-      if (p != null) _placements[id] = p;
+      if (p != null) {
+        _placements[id] = p;
+      } else {
+        unreadable++; // the row stays in the database, untouched
+      }
     });
+    const problem = 'photos-unreadable';
+    if (unreadable == 0) {
+      ProblemCenter.instance.clear(problem);
+    } else {
+      ProblemCenter.instance.report(Problem(
+        id: problem,
+        source: 'notes',
+        message: unreadable == 1
+            ? tr('1 photo could not be read.')
+            : tr('{n} photos could not be read.', {'n': unreadable}),
+        level: ProblemLevel.problem,
+      ));
+    }
+  }
+
+  final _failed = <String>{};
+
+  /// Whether the picture could not be loaded (shown as a placeholder).
+  bool failed(String id) => _failed.contains(id);
+
+  /// Tries to load a picture that failed again.
+  void retry(String id) {
+    _failed.remove(id);
+    _pictures.remove(id);
+    notifyListeners();
   }
 
   List<PhotoPlacement> on(String section) => [
@@ -156,6 +187,10 @@ class PhotoBook extends ChangeNotifier {
           _remember(id, data);
           notifyListeners();
         }
+      }).catchError((Object e) {
+        _loading.remove(id);
+        _failed.add(id);
+        notifyListeners();
       });
     }
     return null;
@@ -543,7 +578,7 @@ class _PhotoTileState extends State<_PhotoTile> {
     final book = PhotoBook.instance;
     final w = (p.width * area.width).clamp(28.0, 4000.0);
     final h = (w - 2 * photoBorder) / p.aspect + 2 * photoBorder;
-    final bytes = book.picture(p.id);
+    final bytes = book.failed(p.id) ? null : book.picture(p.id);
     final selected = book.selected == p.id;
     return Positioned(
       left: p.x * area.width - w / 2,
@@ -564,7 +599,10 @@ class _PhotoTileState extends State<_PhotoTile> {
             TapGestureRecognizer:
                 GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
                   TapGestureRecognizer.new,
-                  (r) => r.onTap = () => book.select(selected ? null : p.id),
+                  (r) => r.onTap = () {
+                    if (book.failed(p.id)) book.retry(p.id);
+                    book.select(selected ? null : p.id);
+                  },
                 ),
             // A selected photo takes the finger from the page's scrolling and
             // swiping as soon as it moves; an unselected one lets the page
@@ -610,12 +648,24 @@ class _PhotoTileState extends State<_PhotoTile> {
                         fit: StackFit.expand,
                         children: [
                           bytes == null
-                              ? ColoredBox(color: Palette.rule)
+                              ? ColoredBox(
+                                  color: Palette.rule,
+                                  child: book.failed(p.id)
+                                      ? const Center(child: Icon(Icons.refresh))
+                                      : null,
+                                )
                               : Image.memory(
                                   bytes,
                                   fit: BoxFit.cover,
                                   cacheWidth: (w * 2).round(),
                                   gaplessPlayback: true,
+                                  errorBuilder: (_, _, _) => ColoredBox(
+                                    color: Palette.rule,
+                                    child: GestureDetector(
+                                      onTap: () => book.retry(p.id),
+                                      child: const Center(child: Icon(Icons.refresh)),
+                                    ),
+                                  ),
                                 ),
                           // The sheen of glossy paper.
                           const DecoratedBox(

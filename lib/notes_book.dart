@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import 'ink_book.dart';
+import 'problems.dart';
 import 'photos.dart';
 import 'storage/planner_store.dart';
 import 'sync/sync_engine.dart';
@@ -61,10 +62,27 @@ class NotesBook extends ChangeNotifier {
   Future<void> attach(PlannerStore store) async {
     _store = store;
     _pages.clear();
+    var unreadable = 0;
     (await store.loadPages()).forEach((id, json) {
       final p = NotePage.fromJson(id, json);
-      if (p != null) _pages[id] = p;
+      if (p != null) {
+        _pages[id] = p;
+      } else {
+        unreadable++; // the row stays in the database
+      }
     });
+    const problem = 'pages-unreadable';
+    if (unreadable == 0) {
+      ProblemCenter.instance.clear(problem);
+    } else {
+      ProblemCenter.instance.report(Problem(
+        id: problem,
+        source: 'notes',
+        message: unreadable == 1
+            ? tr('1 notes page could not be read.')
+            : tr('{n} notes pages could not be read.', {'n': unreadable}),
+      ));
+    }
   }
 
   /// All pages, oldest first.

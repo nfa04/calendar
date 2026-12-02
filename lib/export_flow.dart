@@ -3,6 +3,11 @@ part of 'week_spread.dart';
 /// What to put in the PDF.
 enum _ExportKind { week, month, year, notes }
 
+/// She chose not to export without events.
+class _ExportCancelled implements Exception {
+  const _ExportCancelled();
+}
+
 /// "Export as PDF": choose what, build it, and hand it to the system's
 /// save dialog.
 extension _PdfExport on _WeekPlannerScreenState {
@@ -38,6 +43,8 @@ extension _PdfExport on _WeekPlannerScreenState {
         mimeType: 'application/pdf',
       );
       if (saved != null) messenger.showSnackBar(SnackBar(content: Text(tr('Saved {name}', {'name': name}))));
+    } on _ExportCancelled {
+      nav.pop();
     } catch (e, st) {
       debugPrint('PDF export failed: $e\n$st');
       nav.pop();
@@ -125,6 +132,24 @@ extension _PdfExport on _WeekPlannerScreenState {
     );
   }
 
+  /// Tells her the events could not be read; whether to export anyway.
+  Future<bool> _askExportAnyway(String message) async {
+    if (!mounted) return false;
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            content: Text(message),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false), child: Text(tr('Cancel'))),
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, true), child: Text(tr('Export anyway'))),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
   /// The pages and a file name for [kind].
   Future<(Uint8List, String)> _buildPdf(_ExportKind kind, ExportStyle style) async {
     final month = _mode == _ViewMode.week
@@ -149,13 +174,25 @@ extension _PdfExport on _WeekPlannerScreenState {
     }
     var events = <String, List<CalendarEvent>>{};
     if (kind != _ExportKind.notes && _supported) {
+      String? failure;
       try {
         if (await _calendar.ensureAccess(prompt: false)) {
-          final found = await _calendar.listEvents(from, to);
-          events = _groupByDay(from, to.difference(from).inDays, found);
+          final r = await CalendarService.instance.readEvents(from, to);
+          // By calendar date: across a clock change a span of days is not
+          // a whole number of 24-hour days.
+          final days = calendarDaysBetween(from, to);
+          events = _groupByDay(from, days, r.events);
+          if (r.problem != null) {
+            failure = tr(
+                'Some calendar events could not be read right now. The PDF may be missing events or show older ones.');
+          }
         }
       } catch (e) {
         debugPrint('PDF: events unavailable: $e');
+        failure = tr('Calendar events could not be read. The PDF would have no events.');
+      }
+      if (failure != null && !await _askExportAnyway(failure)) {
+        throw const _ExportCancelled();
       }
     }
 

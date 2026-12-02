@@ -36,6 +36,14 @@ class SyncException implements Exception {
   String toString() => message;
 }
 
+/// The server's copy changed since we last saw it, so a write that expected
+/// the old version was refused. The engine reads the new copy and merges.
+class SyncConflict implements Exception {
+  const SyncConflict();
+  @override
+  String toString() => 'SyncConflict';
+}
+
 /// Where the notebook is kept remotely. The sync engine only knows this
 /// interface, so a new kind of storage (WebDAV files on a Nextcloud, say) is
 /// one more implementation and nothing else changes.
@@ -45,6 +53,10 @@ abstract class SyncBackend {
 
   /// Whether the backend has an account to talk to.
   bool get ready;
+
+  /// The account is known but must sign in again. It still holds the
+  /// notebook: sync waits for the sign-in instead of moving to another account.
+  bool get signedOut => false;
 
   /// Creates whatever is needed on the server (a folder, a calendar…).
   Future<void> prepare();
@@ -57,6 +69,8 @@ abstract class SyncBackend {
   Future<RemoteItem?> read(String id);
 
   /// Stores [item], replacing what is there. Returns the new version tag if
-  /// the server told us.
-  Future<String?> write(RemoteItem item);
+  /// the server told us. [expected] is the version tag we last saw (null: we
+  /// believe the item is not there); a backend that can, throws [SyncConflict]
+  /// instead of overwriting a copy that has a different one.
+  Future<String?> write(RemoteItem item, {String? expected});
 }

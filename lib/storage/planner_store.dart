@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../l10n.dart';
+import '../sync/save_guard.dart';
 import '../sync/sync_engine.dart';
 import 'web_factory_stub.dart'
     if (dart.library.js_interop) 'web_factory_web.dart';
@@ -67,7 +69,10 @@ class PlannerStore {
 
   static Future<Database> _openAt(String path) => openDatabase(
       path,
-      version: 5,
+      // An in-memory database is private to whoever opened it (tests open
+      // one each; sharing would leak waiting changes from one to the next).
+      singleInstance: path != inMemoryDatabasePath,
+      version: 6,
       onCreate: (db, _) async {
         await db.execute(
             'CREATE TABLE notes (key TEXT PRIMARY KEY, text TEXT NOT NULL)');
@@ -79,6 +84,9 @@ class PlannerStore {
         }
         await db.execute(_themeTable);
         for (final t in _v5Tables) {
+          await db.execute(t);
+        }
+        for (final t in _v6Tables) {
           await db.execute(t);
         }
       },
@@ -95,6 +103,11 @@ class PlannerStore {
             await db.execute(t);
           }
         }
+        if (from < 6) {
+          for (final t in _v6Tables) {
+            await db.execute(t);
+          }
+        }
       },
     );
 
@@ -106,6 +119,15 @@ class PlannerStore {
         '"end" INTEGER NOT NULL, json TEXT NOT NULL)',
     'CREATE INDEX event_cache_range ON event_cache (source, start)',
     'CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+        'source TEXT NOT NULL, json TEXT NOT NULL)',
+  ];
+
+  /// Calendar changes that reached the server but that no read has brought
+  /// back yet (`sent`), and waiting changes the server refused (`failed`).
+  static const _v6Tables = [
+    'CREATE TABLE sent (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+        'source TEXT NOT NULL, json TEXT NOT NULL)',
+    'CREATE TABLE failed (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
         'source TEXT NOT NULL, json TEXT NOT NULL)',
   ];
 
@@ -139,11 +161,43 @@ class PlannerStore {
     ];
   }
 
-  /// Forgets everything saved for [source] (another account was set up).
+  /// Forgets the saved events and the sent-but-not-read-back changes of
+  /// [source] (another account was set up). The waiting and the refused
+  /// changes are the user's own work and are never deleted here.
   Future<void> clearCalendarCache(String source) async {
     await _db.delete('event_cache', where: 'source = ?', whereArgs: [source]);
-    await _db.delete('outbox', where: 'source = ?', whereArgs: [source]);
+    await _db.delete('sent', where: 'source = ?', whereArgs: [source]);
   }
+
+  /// Changes that were sent but not confirmed by a read yet: (seq, JSON).
+  Future<List<(int, String)>> loadSent(String source) => _rows('sent', source);
+
+  Future<int> addSent(String source, String json) =>
+      _db.insert('sent', {'source': source, 'json': json});
+
+  Future<void> updateSent(int seq, String json) =>
+      _db.update('sent', {'json': json}, where: 'seq = ?', whereArgs: [seq]);
+
+  Future<void> removeSent(int seq) =>
+      _db.delete('sent', where: 'seq = ?', whereArgs: [seq]);
+
+  /// Changes the server refused, kept until she decides: (seq, JSON).
+  Future<List<(int, String)>> loadFailed(String source) => _rows('failed', source);
+
+  Future<int> addFailed(String source, String json) =>
+      _db.insert('failed', {'source': source, 'json': json});
+
+  Future<void> updateFailed(int seq, String json) =>
+      _db.update('failed', {'json': json}, where: 'seq = ?', whereArgs: [seq]);
+
+  Future<void> removeFailed(int seq) =>
+      _db.delete('failed', where: 'seq = ?', whereArgs: [seq]);
+
+  Future<List<(int, String)>> _rows(String table, String source) async => [
+        for (final r in await _db.query(table,
+            where: 'source = ?', whereArgs: [source], orderBy: 'seq'))
+          (r['seq'] as int, r['json'] as String),
+      ];
 
   /// Changes waiting to be sent, oldest first: (sequence number, JSON).
   Future<List<(int, String)>> loadOutbox(String source) async => [
@@ -347,24 +401,37 @@ class Notes {
     _timers[key]?.cancel();
     _timers[key] = Timer(_debounce, () {
       _timers.remove(key);
-      _store.saveNote(key, value);
-      SyncEngine.instance.touch('note/$key');
+      _save(key);
     });
+  }
+
+  /// Saves the note as it is now. A failed save keeps the text in memory and
+  /// is retried, and reported (see [SaveGuard]).
+  Future<void> _save(String key) async {
+    SyncEngine.instance.touch('note/$key');
+    await SaveGuard.instance
+        .run('note/$key', () => _store.saveNote(key, _data[key] ?? ''));
   }
 
   // --- Sync ----------------------------------------------------------------
 
   Iterable<String> get keys => _data.keys;
 
-  /// Takes over a note another device wrote; null removes it.
+  /// Takes over a note another device wrote; null removes it. Keystrokes not
+  /// saved yet are not dropped: both texts are kept (see [mergeNoteTexts]).
   Future<void> applyRemote(String key, String? text) async {
-    _timers.remove(key)?.cancel();
-    if (text == null || text.isEmpty) {
+    final typing = _timers.remove(key)?..cancel();
+    var next = text ?? '';
+    if (typing != null) {
+      next = mergeNoteTexts(_data[key] ?? '', next);
+    }
+    if (next.isEmpty) {
       _data.remove(key);
     } else {
-      _data[key] = text;
+      _data[key] = next;
     }
-    await _store.saveNote(key, text ?? '');
+    if (typing != null) SyncEngine.instance.touch('note/$key');
+    await SaveGuard.instance.run('note/$key', () => _store.saveNote(key, _data[key] ?? ''));
   }
 
   /// Writes any pending edits immediately (e.g. when the app is backgrounded).
@@ -372,8 +439,15 @@ class Notes {
     final pending = _timers.keys.toList();
     for (final k in pending) {
       _timers.remove(k)?.cancel();
-      await _store.saveNote(k, _data[k] ?? '');
-      SyncEngine.instance.touch('note/$k');
+      await _save(k);
     }
   }
+}
+
+/// Joins two texts of one note that were both edited: if one holds the other
+/// it is the result, otherwise both are kept with a marker line between.
+String mergeNoteTexts(String local, String remote) {
+  if (local == remote || remote.isEmpty || local.contains(remote)) return local;
+  if (local.isEmpty || remote.contains(local)) return remote;
+  return '$local\n\n— ${tr('Also written on another device at the same time')} —\n\n$remote';
 }

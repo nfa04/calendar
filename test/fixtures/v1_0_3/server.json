@@ -1,0 +1,50 @@
+{
+ "note/2026-11-30": {
+  "updatedAt": 1796251504807,
+  "deleted": false,
+  "data": "UGxhbiB0aGUgd2Vlay4KQnV5IGZsb3dlcnMgZm9yIEFubmEu",
+  "version": "v1"
+ },
+ "note/2026-12-01": {
+  "updatedAt": 1796251504809,
+  "deleted": false,
+  "data": "Q2FsbCBncmFuZG1hLg==",
+  "version": "v2"
+ },
+ "note/2026-12-02": {
+  "updatedAt": 1796251504809,
+  "deleted": false,
+  "data": "V2VkbmVzZGF5OiBwaWFubyBsZXNzb24gYXQgNC4gUHJhY3Rpc2UgdGhlIENob3Bpbi4=",
+  "version": "v3"
+ },
+ "note/2026-12-04": {
+  "updatedAt": 1796251511128,
+  "deleted": false,
+  "data": "RnJpZGF5IGRpbm5lciBhdCBMZW5hJ3MKYnJpbmcgd2luZQphbmQgZGVzc2VydCAocGhvbmUp",
+  "version": "v9"
+ },
+ "color/2026-11-30": {
+  "updatedAt": 1796251504811,
+  "deleted": true,
+  "data": "",
+  "version": "v5"
+ },
+ "color/2026-12-02": {
+  "updatedAt": 1796251504812,
+  "deleted": true,
+  "data": "",
+  "version": "v6"
+ },
+ "color/2026-12-05": {
+  "updatedAt": 1796251504813,
+  "deleted": true,
+  "data": "",
+  "version": "v7"
+ },
+ "ink/2026-12-02": {
+  "updatedAt": 1796251505824,
+  "deleted": false,
+  "data": "AwAAAAIAAAACAkAZmZoAAAAoAUHwAABCtAAAQggAAELcAABCGAAAQwIAAEIoAABDFgAAQjgAAEMqAABCSAAAQz4AAEJYAABDUgAAQmgAAEK0AABCeAAAQtwAAEKEAABDAgAAQowAAEMWAABClAAAQyoAAEKcAABDPgAAQqQAAENSAABCrAAAQrQAAEK0AABC3AAAQrwAAEMCAABCxAAAQxYAAELMAABDKgAAQtQAAEM+AABC3AAAQ1IAAELkAABCtAAAQuwAAELcAABC9AAAQwIAAEL8AABDFgAAQwIAAEMqAABDBgAAQz4AAEMKAABDUgAAQw4AAEK0AABDEgAAQtwAAEMWAABDAgAAQxoAAEMWAABDHgAAQyoAAEMiAABDPgAAQyYAAENSAABDKgAAQrQAAEMuAABC3AAAQzIAAEMCAABDNgAAQxYAAEM6AABDKgAATU9SVFdZXF5hY2Zpa25wc3V4en2AgoWHioyPkZSWmZyeoaOmqKutsAAAAAMEQUAAAAAAAAIAQaAAAEJwAABDlgAAQngAAA==",
+  "version": "v8"
+ }
+}

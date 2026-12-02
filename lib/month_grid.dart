@@ -23,7 +23,7 @@ class _MonthGrid extends StatelessWidget {
     final days = DateTime(month.year, month.month + 1, 0).day;
     final offset = month.weekday - DateTime.monday;
     final weeks = ((offset + days) / 7).ceil();
-    final today = _key(DateTime.now());
+    final today = _key(AppClock.now());
 
     return Column(
       children: [
@@ -124,6 +124,10 @@ class _MonthGrid extends StatelessWidget {
                       _CalendarChip(
                           CalendarService.instance.calendarColor(e.calendarId) ??
                               _inkColor.withValues(alpha: 0.55)),
+                    // More than six: say so rather than look like six.
+                    if (list.length > 6)
+                      Text('+${list.length - 6}',
+                          style: TextStyle(fontSize: 9, height: 1, color: _mutedColor)),
                   ]),
                 )
               else if (list.isNotEmpty && room > 0) ...[
@@ -150,7 +154,7 @@ class _MonthGrid extends StatelessWidget {
                 child: _CalendarChip(
                     CalendarService.instance.calendarColor(e.calendarId)),
               ),
-              TextSpan(text: e.title.isEmpty ? tr('(No title)') : e.title),
+              TextSpan(text: e.title.trim().isEmpty ? tr('(No title)') : e.title),
             ]),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,

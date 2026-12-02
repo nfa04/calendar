@@ -5,6 +5,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../l10n.dart';
+import '../problems.dart';
 import 'plan.dart';
 
 /// How reminders reach the screen on this device. The same reminders are
@@ -216,7 +217,7 @@ class SystemScheduler implements ReminderDelivery {
     } catch (e) {
       debugPrint('Test reminder not scheduled: $e');
       final wait = r.at.difference(DateTime.now());
-      Timer(wait.isNegative ? Duration.zero : wait, () => _n.show(r));
+      Timer(wait.isNegative ? Duration.zero : wait, () => _n.show(r).catchError((Object e) => debugPrint('Test reminder not shown: $e')));
     }
   }
 }
@@ -225,8 +226,11 @@ class SystemScheduler implements ReminderDelivery {
 /// notifications can't be taken back without an MSIX install), the web, and
 /// Linux without a systemd user session.
 class InAppTimer implements ReminderDelivery {
-  InAppTimer(this._n, {required this.onShown});
+  InAppTimer(this._n, {required this.onShown, @visibleForTesting this.showWith});
   final NotificationPlugin _n;
+
+  /// For tests: shows in place of the notification plugin.
+  final Future<void> Function(DueReminder)? showWith;
 
   /// Called for each reminder shown, so it is not shown again.
   final void Function(DueReminder) onShown;
@@ -268,25 +272,38 @@ class InAppTimer implements ReminderDelivery {
     while (_coming.isNotEmpty && !_coming.first.at.isAfter(now)) {
       final r = _coming.removeAt(0);
       if (now.difference(r.at) <= ReminderRules.grace) {
-        await show(r);
-        onShown(r);
+        try {
+          await show(r);
+          onShown(r);
+          ProblemCenter.instance.clear('reminders-show');
+        } catch (e) {
+          // Not remembered as shown: the next plan tries again while it is
+          // still within the grace time.
+          debugPrint('Reminder not shown: $e');
+          ProblemCenter.instance.report(Problem(
+            id: 'reminders-show',
+            source: 'reminders',
+            message: tr('A reminder could not be shown.'),
+            detail: '$e',
+          ));
+        }
       }
     }
     _arm();
   }
 
   @override
-  Future<void> show(DueReminder r) async {
-    try {
-      await _n.show(r);
-    } catch (e) {
-      debugPrint('Reminder not shown: $e');
-    }
-  }
+  Future<void> show(DueReminder r) => (showWith ?? _n.show)(r);
 
   @override
   Future<void> test(DueReminder r) async {
     final wait = r.at.difference(DateTime.now());
-    Timer(wait.isNegative ? Duration.zero : wait, () => show(r));
+    Timer(wait.isNegative ? Duration.zero : wait, () async {
+      try {
+        await show(r);
+      } catch (e) {
+        debugPrint('Test reminder not shown: $e');
+      }
+    });
   }
 }

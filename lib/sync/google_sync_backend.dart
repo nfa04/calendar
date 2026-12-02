@@ -31,6 +31,8 @@ class GoogleSyncBackend implements SyncBackend {
 
   @override
   bool get ready => _google.signedIn;
+  @override
+  bool get signedOut => _google.needsSignIn;
 
   @override
   Future<void> prepare() => _guard(() async {
@@ -144,7 +146,7 @@ class GoogleSyncBackend implements SyncBackend {
       });
 
   @override
-  Future<String?> write(RemoteItem item) => _guard(() async {
+  Future<String?> write(RemoteItem item, {String? expected}) => _guard(() async {
         final b64 = item.deleted ? '' : base64.encode(item.data);
         final total = b64.isEmpty ? 1 : (b64.length / _chunkChars).ceil();
         final tags = <String>[];
@@ -233,12 +235,17 @@ class AutoSyncBackend implements SyncBackend {
   final List<SyncBackend> Function() _source;
   List<SyncBackend> get backends => _source();
 
-  SyncBackend get _active => backends.firstWhere((b) => b.ready, orElse: () => backends.first);
+  /// The first account that is set up, or that was and must sign in again
+  /// (it keeps the notebook meanwhile).
+  SyncBackend get _active =>
+      backends.firstWhere((b) => b.ready || b.signedOut, orElse: () => backends.first);
 
   @override
   String get label => _active.label;
   @override
-  bool get ready => backends.any((b) => b.ready);
+  bool get ready => _active.ready;
+  @override
+  bool get signedOut => _active.signedOut;
   @override
   Future<void> prepare() => _active.prepare();
   @override
@@ -246,5 +253,6 @@ class AutoSyncBackend implements SyncBackend {
   @override
   Future<RemoteItem?> read(String id) => _active.read(id);
   @override
-  Future<String?> write(RemoteItem item) => _active.write(item);
+  Future<String?> write(RemoteItem item, {String? expected}) =>
+      _active.write(item, expected: expected);
 }

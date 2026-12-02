@@ -63,6 +63,11 @@ class _FakeServer {
         created = true;
         return http.Response('', 201);
       case 'PUT':
+        final match = r.headers['If-Match'], none = r.headers['If-None-Match'];
+        if (match != null && match != '"${etags[path]}"') {
+          return http.Response('', 412);
+        }
+        if (none == '*' && files.containsKey(path)) return http.Response('', 412);
         puts++;
         files[path] = r.body;
         etags[path] = ++_n;
@@ -103,6 +108,14 @@ class _Notes extends SyncAdapter {
   @override
   Future<Uint8List?> read(String key) async =>
       data[key] == null ? null : Uint8List.fromList(utf8.encode(data[key]!));
+  /// Joins conflicting edits like the app's notes (else the newer one wins).
+  bool joins = false;
+
+  @override
+  Uint8List? merge(String key, Uint8List local, Uint8List remote) => !joins
+      ? null
+      : Uint8List.fromList(utf8.encode('${utf8.decode(local)} + ${utf8.decode(remote)}'));
+
   @override
   Future<void> write(String key, Uint8List? d) async {
     pending.remove(key); // the app drops its timer too
@@ -212,6 +225,48 @@ void main() {
     await b.sync();
     await a.sync();
     expect(a.notes.data.containsKey('2026-01-05'), isFalse);
+    a.engine.dispose();
+    b.engine.dispose();
+  });
+
+  test('a concurrent edit is detected by the server version and both texts are kept', () async {
+    final server = _FakeServer();
+    final a = await _Device.create(server), b = await _Device.create(server);
+    a.notes.joins = b.notes.joins = true;
+    await a.edit('k', 'base');
+    await a.sync();
+    await b.sync();
+    // b's clock is far behind, so by time its edit would lose silently.
+    await a.edit('k', 'from a');
+    await b.edit('k', 'from b');
+    await a.sync();
+    await b.sync(); // the server has a's edit: kept next to b's
+    await a.sync();
+    expect(b.notes.data['k'], 'from b + from a');
+    expect(a.notes.data['k'], b.notes.data['k']);
+    a.engine.dispose();
+    b.engine.dispose();
+  });
+
+  test('a write that lost the race to another device is refused by the server', () async {
+    final server = _FakeServer();
+    final a = await _Device.create(server), b = await _Device.create(server);
+    await a.edit('k', 'base');
+    await a.sync();
+    await b.sync();
+    await a.edit('k', 'a');
+    await a.sync();
+    final before = server.files.values.single;
+    // b thinks the server still has "base": its PUT must not overwrite.
+    await b.edit('k', 'b');
+    final backend = CalDavSyncBackend(b.dav);
+    await backend.prepare();
+    await expectLater(
+        backend.write(
+            RemoteItem(id: 'note/k', updatedAt: 1, data: Uint8List.fromList([1])),
+            expected: '"1"'),
+        throwsA(isA<SyncConflict>()));
+    expect(server.files.values.single, before);
     a.engine.dispose();
     b.engine.dispose();
   });

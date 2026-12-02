@@ -1,6 +1,15 @@
 import 'dart:ui' show Color;
 
+import 'package:flutter/foundation.dart' show ChangeNotifier;
+
 import '../l10n.dart';
+
+/// Tells whoever listens that an account's sign-in changed (it was refused,
+/// renewed or removed), so the notice shows or goes at once, wherever the
+/// change was found.
+class AuthSignal extends ChangeNotifier {
+  void fire() => notifyListeners();
+}
 
 // App-level calendar models. These are deliberately independent of any
 // plugin or backend so providers can be swapped without touching the UI.
@@ -171,7 +180,8 @@ enum Repeat {
 /// means "not known" (or the calendar's default reminders); in a change,
 /// null means "leave as it is".
 class EventExtras {
-  const EventExtras({this.reminders, this.repeat, this.busy, this.url});
+  const EventExtras(
+      {this.reminders, this.repeat, this.busy, this.url, this.newId});
 
   /// How long before the start to remind; empty = no reminders.
   final List<Duration>? reminders;
@@ -185,6 +195,12 @@ class EventExtras {
 
   /// A web link. In a change, an empty string removes it.
   final String? url;
+
+  /// For a create only: an id chosen on the device for the new event, so a
+  /// create that is sent twice (its first answer was lost) still makes one
+  /// event. Google: 5-1024 chars of [a-v0-9] (base32hex). CalDAV: the UID.
+  /// Ignored by [over] and [isEmpty]; providers that can't use it ignore it.
+  final String? newId;
 
   bool get isEmpty =>
       reminders == null && repeat == null && busy == null && url == null;
@@ -202,6 +218,7 @@ class EventExtras {
     'rr': ?repeat,
     'b': ?busy,
     'u': ?url,
+    'id': ?newId,
   };
 
   static EventExtras fromJson(Map<String, dynamic>? m) => m == null
@@ -213,6 +230,7 @@ class EventExtras {
           repeat: m['rr'] as String?,
           busy: m['b'] as bool?,
           url: m['u'] as String?,
+          newId: m['id'] as String?,
         );
 }
 

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, kDebugMode, FlutterError, debugPrint;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -16,6 +18,7 @@ import 'install_hint.dart';
 import 'notes_book.dart';
 import 'onboarding.dart';
 import 'page_themes.dart';
+import 'problems.dart';
 import 'reminders/reminders.dart';
 import 'photos.dart';
 import 'storage/planner_store.dart';
@@ -27,7 +30,50 @@ import 'week_spread.dart';
 import 'l10n.dart';
 
 Future<void> main(List<String> args) async {
+  // Errors nobody caught go to the problem centre (and still print in debug).
+  runZonedGuarded(() => _start(args), _reportUncaught);
+}
+
+void _reportUncaught(Object error, StackTrace stack) {
+  ProblemCenter.instance.report(Problem(
+    id: 'app-${error.runtimeType}',
+    source: 'app',
+    message: tr('Something went wrong in the app.'),
+    detail: '$error\n$stack',
+  ));
+  if (kDebugMode) debugPrint('Uncaught: $error\n$stack');
+}
+
+/// Hooks for errors the framework or the platform catches.
+void installErrorHandlers() {
+  final previous = FlutterError.onError;
+  FlutterError.onError = (details) {
+    // Keeps the default printing (red screen / console) in debug.
+    if (previous != null) {
+      previous(details);
+    } else {
+      FlutterError.presentError(details);
+    }
+    _reportUncaught(details.exception, details.stack ?? StackTrace.empty);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    _reportUncaught(error, stack);
+    return true;
+  };
+}
+
+Future<void> _start(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  installErrorHandlers();
+  try {
+    await _startApp(args);
+  } catch (e, st) {
+    // Never touches the database: it is the likely cause.
+    runApp(StartupErrorApp(error: '$e\n$st'));
+  }
+}
+
+Future<void> _startApp(List<String> args) async {
   // Linux: started (or shown) by a tapped reminder.
   Reminders.instance.listenForOpens(args);
   // Touches come at the screen's sampling rate, not once a frame: resampled,
@@ -157,6 +203,54 @@ class CalendarApp extends StatelessWidget {
       ),
       fontFamily: FontSettings.instance.themeFamily,
       useMaterial3: true,
+    );
+  }
+}
+
+/// Shown when the app could not start: a plain message and the details to
+/// copy. It touches no storage.
+class StartupErrorApp extends StatelessWidget {
+  const StartupErrorApp({super.key, required this.error});
+  final String error;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tr('The app could not start.'),
+                        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w300)),
+                    const SizedBox(height: 12),
+                    Text(tr(
+                        'Your calendar and notes are not changed. Copy the details and send them to the person who made the app.')),
+                    const SizedBox(height: 16),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: SelectableText(error, style: const TextStyle(fontSize: 12)),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton(
+                      onPressed: () => Clipboard.setData(ClipboardData(text: error)),
+                      child: Text(tr('Copy details')),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
