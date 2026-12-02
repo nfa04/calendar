@@ -494,4 +494,20 @@ const deStrings = <String, String>{
   'Tap “Add”, then open it from its icon.':
       'Tippe auf „Hinzufügen“ und öffne sie über ihr Symbol.',
   'Continue in the browser anyway': 'Trotzdem im Browser weitermachen',
+  'Google did not answer in time. Showing the events saved on this device.':
+      'Google hat nicht rechtzeitig geantwortet. Es werden die auf diesem Gerät gespeicherten Termine gezeigt.',
+  'Google Calendar did not answer in time. Showing the events saved on this device.':
+      'Google Kalender hat nicht rechtzeitig geantwortet. Es werden die auf diesem Gerät gespeicherten Termine gezeigt.',
+  'Google sign-in did not answer as expected (error {status}).':
+      'Die Google-Anmeldung hat nicht wie erwartet geantwortet (Fehler {status}).',
+  'Could not read the calendar "{name}": {error}':
+      'Der Kalender „{name}“ konnte nicht gelesen werden: {error}',
+  'Saved in "{calendar}", which is switched off on this device.':
+      'In „{calendar}“ gespeichert. Dieser Kalender ist auf diesem Gerät ausgeblendet.',
+  'Show it': 'Einblenden',
+  'A calendar account did not answer in time.':
+      'Ein Kalenderkonto hat nicht rechtzeitig geantwortet.',
+  'The calendar server did not answer in time.':
+      'Der Kalenderserver hat nicht rechtzeitig geantwortet.',
+  'Version {version}': 'Version {version}',
 };

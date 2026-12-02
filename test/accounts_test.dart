@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:calendar_masha/calendar/accounts.dart';
 import 'package:calendar_masha/calendar/caldav_provider.dart';
 import 'package:calendar_masha/calendar/calendar_provider.dart';
@@ -131,5 +134,63 @@ void main() {
 
   test('the notebook lives in the first set-up account', () {
     expect(accounts.notebook?.label, 'ann');
+  });
+
+  test('a CalDAV server that stalls does not hold up the Google events', () async {
+    SharedPreferences.setMockInitialValues({
+      'caldav_url': 'https://icloud.example/dav/',
+      'caldav_user': 'ann',
+      'caldav_pass': 'x',
+      'google_refresh': 'rt',
+      'google_email': 'me@x.com',
+    });
+    final googleReads = <String>[];
+    final stalled = CalendarAccounts(
+      // Answers nothing, ever (a connection left hanging after sleep).
+      firstDav: CalDavProvider(
+          client: MockClient((_) => Completer<http.Response>().future)),
+      firstGoogle: GoogleCalendarProvider(
+        clientId: 'id',
+        clientSecret: 's',
+        client: MockClient((r) async {
+          if (r.url.host == 'oauth2.googleapis.com') {
+            return http.Response(jsonEncode({'access_token': 'at', 'expires_in': 3600}), 200);
+          }
+          googleReads.add(r.url.path);
+          if (r.url.path.endsWith('/calendarList')) {
+            return http.Response(
+                jsonEncode({
+                  'items': [
+                    {'id': 'me@x.com', 'summary': 'Me', 'accessRole': 'owner'}
+                  ]
+                }),
+                200);
+          }
+          return http.Response(
+              jsonEncode({
+                'items': [
+                  {
+                    'id': 'a',
+                    'summary': 'Made on the Mac',
+                    'start': {'dateTime': '2026-12-01T09:00:00Z'},
+                    'end': {'dateTime': '2026-12-01T10:00:00Z'},
+                  }
+                ]
+              }),
+              200);
+        }),
+      ),
+    );
+    await stalled.load();
+    final was = CompositeCalendarProvider.accountTimeout;
+    CompositeCalendarProvider.accountTimeout = const Duration(milliseconds: 300);
+    addTearDown(() => CompositeCalendarProvider.accountTimeout = was);
+
+    final cp = CompositeCalendarProvider(device: _NoDevice(), accounts: stalled);
+    final r = await cp
+        .readEvents(DateTime(2026, 11, 30), DateTime(2026, 12, 7))
+        .timeout(const Duration(seconds: 5));
+    expect(r.events.map((e) => e.title), ['Made on the Mac']);
+    expect(r.problem, isNotNull, reason: 'the stuck account is mentioned');
   });
 }

@@ -219,16 +219,39 @@ class EventExtras {
 /// Thrown by providers/services for failures a UI should show to the user
 /// (no access, unsupported platform, ...).
 class CalendarException implements Exception {
-  const CalendarException(this._message, {this.offline = false});
+  const CalendarException(this._message,
+      {this.offline = false, this.noConnection = false});
   final String _message;
 
-  /// The server could not be reached at all (no network, timeout). The
-  /// request may work later, unlike a refusal from the server.
+  /// The request may work later (no network, timeout, server busy), unlike
+  /// a refusal from the server. Changes are queued instead of failing.
   final bool offline;
+
+  /// The device has no connection at all. Nothing worth reporting: saved
+  /// events are shown quietly. Any other failure, even one that may pass
+  /// (a timeout, Google busy), is said, so a calendar never just stops
+  /// updating without a word.
+  final bool noConnection;
 
   /// Shown to people, so in their language.
   String get message => tr(_message);
 
   @override
   String toString() => message;
+}
+
+/// A read where some calendars answered and others failed: [events] are
+/// those that did answer; for [failedCalendars] the saved copy is the best
+/// there is.
+class PartialReadException extends CalendarException {
+  const PartialReadException(
+    super.message, {
+    required this.events,
+    required this.failedCalendars,
+    super.offline,
+    super.noConnection,
+  });
+
+  final List<CalendarEvent> events;
+  final Set<String> failedCalendars;
 }

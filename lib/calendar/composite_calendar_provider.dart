@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../l10n.dart';
@@ -107,33 +109,79 @@ class CompositeCalendarProvider implements CalendarProvider, CalendarCreator {
     return any;
   }
 
-  /// Runs [f] on each ready backend; one failing doesn't hide the others.
   /// Why the last read from a backend failed, or null when all succeeded.
+  /// Shared by every read; [readEvents] says it for one read.
   String? lastError;
 
-  Future<List<T>> _gather<T>(Future<List<T>> Function(CalendarProvider) f) async {
+  /// How long one account may take to answer before the others are shown
+  /// without it (its saved events, if any, stand in).
+  static Duration accountTimeout = const Duration(seconds: 60);
+
+  /// Runs [f] on each ready backend, all at once: a slow or stuck account
+  /// (a CalDAV server that stalls) must not hold up the others, and one
+  /// failing doesn't hide the others. Returns why one failed, if any did.
+  Future<(List<T>, String?)> _gather<T>(
+      Future<(List<T>, String?)> Function(CalendarProvider) f,
+      {Future<List<T>> Function(CalendarProvider)? fallback}) async {
+    final answers = await Future.wait([
+      for (final p in _active)
+        () async {
+          try {
+            if (!await p.hasAccess()) return (<T>[], null);
+            // Saved events shown because the server failed come with why.
+            return await f(p).timeout(accountTimeout);
+          } catch (e) {
+            debugPrint('Calendar backend failed: $e');
+            final why = e is CalendarException
+                ? e.message
+                : e is TimeoutException
+                    ? tr('A calendar account did not answer in time.')
+                    : '$e';
+            var saved = <T>[];
+            if (fallback != null) {
+              try {
+                saved = await fallback(p);
+              } catch (_) {}
+            }
+            return (saved, why);
+          }
+        }(),
+    ]);
+    String? problem;
     final out = <T>[];
-    lastError = null;
-    for (final p in _active) {
-      try {
-        if (await p.hasAccess()) out.addAll(await f(p));
-        // Saved events were shown because the server failed: say why.
-        if (p is OfflineCalendar && p.warning != null) lastError = p.warning;
-      } catch (e) {
-        debugPrint('Calendar backend failed: $e');
-        lastError = e is CalendarException ? e.message : '$e';
-      }
+    for (final (list, why) in answers) {
+      out.addAll(list);
+      problem = why ?? problem;
     }
-    return out;
+    lastError = problem;
+    return (out, problem);
   }
 
   @override
-  Future<List<CalendarInfo>> listCalendars() =>
-      _gather((p) => p.listCalendars());
+  Future<List<CalendarInfo>> listCalendars() async =>
+      (await _gather((p) async =>
+              (await p.listCalendars(), p is OfflineCalendar ? p.warning : null)))
+          .$1;
 
   @override
-  Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) =>
-      _gather((p) => p.listEvents(start, end));
+  Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async =>
+      (await readEvents(start, end)).events;
+
+  /// [listEvents] with why an account failed in this very read (another
+  /// read running meanwhile, for the reminders say, can't wipe it out).
+  Future<({List<CalendarEvent> events, String? problem})> readEvents(
+      DateTime start, DateTime end) async {
+    final (events, problem) = await _gather<CalendarEvent>(
+      (p) async {
+        if (p is! OfflineCalendar) return (await p.listEvents(start, end), null);
+        final r = await p.read(start, end);
+        return (r.events, r.warning);
+      },
+      fallback: (p) async =>
+          p is OfflineCalendar ? await p.savedEvents(start, end) : const [],
+    );
+    return (events: events, problem: problem);
+  }
 
   /// Like [listEvents], but the online accounts answer from what is saved
   /// on the device, so it is quick. The device calendar is local anyway.

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:calendar_masha/calendar/google_calendar_provider.dart';
 import 'package:calendar_masha/calendar/models.dart';
+import 'package:calendar_masha/calendar/net_errors.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -244,6 +246,122 @@ void main() {
       });
       expect(b['transparency'], 'transparent');
       expect(b['source']['url'], 'https://run.example');
+    });
+  });
+
+  group('a read never fails silently', () {
+    late GoogleCalendarProvider google;
+    // What the token endpoint and each calendar's events answer.
+    late http.Response Function() token;
+    late Map<String, Future<http.Response> Function()> events;
+
+    http.Response ok(Object body) => http.Response(jsonEncode(body), 200);
+    Map<String, Object> timed(String id, String title) => {
+          'id': id,
+          'summary': title,
+          'start': {'dateTime': '2026-12-01T09:00:00Z'},
+          'end': {'dateTime': '2026-12-01T10:00:00Z'},
+        };
+
+    setUp(() async {
+      SharedPreferences.setMockInitialValues(
+          {'google_refresh': 'rt', 'google_email': 'me@x.com'});
+      token = () => ok({'access_token': 'at', 'expires_in': 3600});
+      events = {
+        'me@x.com': () async => ok({'items': [timed('a', 'Mine')]}),
+        'work': () async => ok({'items': [timed('b', 'Work')]}),
+      };
+      google = GoogleCalendarProvider(
+        clientId: 'id',
+        clientSecret: 's',
+        requestTimeout: const Duration(milliseconds: 200),
+        client: MockClient((r) async {
+          if (r.url.host == 'oauth2.googleapis.com') return token();
+          final path = r.url.path.replaceFirst('/calendar/v3', '');
+          if (path == '/users/me/calendarList') {
+            return ok({
+              'items': [
+                {'id': 'me@x.com', 'summary': 'Me', 'accessRole': 'owner'},
+                {'id': 'work', 'summary': 'Work', 'accessRole': 'owner'},
+              ]
+            });
+          }
+          final cal = Uri.decodeComponent(path.split('/')[2]);
+          return events[cal]!();
+        }),
+      );
+      await google.load();
+    });
+
+    final from = DateTime(2026, 11, 30), to = DateTime(2026, 12, 7);
+
+    test('all calendars answer: all events', () async {
+      final got = await google.listEvents(from, to);
+      expect(got.map((e) => e.title), unorderedEquals(['Mine', 'Work']));
+    });
+
+    test('one calendar failing is reported, with the others\' events', () async {
+      events['work'] = () async => http.Response(
+          jsonEncode({'error': {'message': 'Forbidden'}}), 403);
+      final e = await google
+          .listEvents(from, to)
+          .then<PartialReadException?>((_) => null, onError: (Object e) => e as PartialReadException);
+      expect(e, isNotNull, reason: 'not an empty calendar without a word');
+      expect(e!.events.map((x) => x.title), ['Mine']);
+      expect(e.failedCalendars, {'google:work'});
+      expect(e.message, contains('Work'));
+      expect(e.offline, isFalse);
+    });
+
+    test('a token that cannot be renewed is reported, not read as "no events"', () async {
+      await google.listCalendars(); // the calendar list is kept for a while
+      // The hour is up and Google refuses to renew it (but not invalid_grant).
+      token = () => http.Response(
+          jsonEncode({'error': 'unauthorized_client', 'error_description': 'Unauthorized'}), 400);
+      // Force the access token to be renewed.
+      events['me@x.com'] = () async => http.Response('', 401);
+      events['work'] = () async => http.Response('', 401);
+      await expectLater(google.listEvents(from, to), throwsA(isA<PartialReadException>()));
+    });
+
+    test('a token answer that is not JSON is a calendar error, not a crash', () async {
+      events['me@x.com'] = () async => http.Response('', 401);
+      events['work'] = () async => http.Response('', 401);
+      token = () => http.Response('<html>Wi-Fi login</html>', 200);
+      final e = await google
+          .listEvents(from, to)
+          .then<Object?>((_) => null, onError: (Object e) => e);
+      expect(e, isA<CalendarException>(), reason: 'not a FormatException');
+      expect((e as CalendarException).offline, isTrue);
+      expect(e.noConnection, isFalse, reason: 'said, not hidden');
+    });
+
+    test('an answer that stalls times out instead of hanging', () async {
+      events['work'] = () => Completer<http.Response>().future; // never answers
+      final e = await google
+          .listEvents(from, to)
+          .then<Object?>((_) => null, onError: (Object e) => e);
+      expect(e, isA<PartialReadException>());
+      expect((e as PartialReadException).events.map((x) => x.title), ['Mine']);
+      expect(e.offline, isTrue);
+      expect(e.noConnection, isFalse);
+    });
+
+    test('one odd event skips that event, not its calendar', () async {
+      events['me@x.com'] = () async => ok({
+            'items': [
+              timed('a', 'Mine'),
+              {'id': 42, 'start': {'date': 'x'}, 'end': {'date': 'y'}},
+            ]
+          });
+      final got = await google.listEvents(from, to);
+      expect(got.map((e) => e.title), unorderedEquals(['Mine', 'Work']));
+    });
+
+    test('no connection at all is told apart from Google failing', () {
+      expect(isNoConnection(
+          const SocketException('Failed host lookup: www.googleapis.com')), isTrue);
+      expect(isNoConnection(TimeoutException('slow')), isFalse);
     });
   });
 }

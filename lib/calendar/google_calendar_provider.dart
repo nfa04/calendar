@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'calendar_provider.dart';
 import 'google_web_auth.dart';
 import 'models.dart';
+import 'net_errors.dart';
 import '../l10n.dart';
 
 /// The one Google OAuth client the app signs in with, from the Google Cloud
@@ -61,6 +62,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     http.Client? client,
     Future<void> Function(Uri url)? openBrowser,
     this.signInTimeout = const Duration(minutes: 5),
+    this.requestTimeout = const Duration(seconds: 45),
     this.clientId = GoogleOAuthConfig.clientId,
     this.clientSecret = GoogleOAuthConfig.clientSecret,
     this.accountId,
@@ -92,7 +94,11 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   final http.Client _client;
   final Future<void> Function(Uri url) _openBrowser;
   final Duration signInTimeout;
+
+  /// How long one request to Google may take, answer included.
+  final Duration requestTimeout;
   final String clientId, clientSecret;
+
 
   String? _refreshToken, _accessToken, _email;
   DateTime? _expires;
@@ -422,21 +428,47 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     for (var attempt = 0; attempt < 5 && response == null; attempt++) {
       if (attempt > 0) await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
       try {
+        // A connection left hanging (after the computer slept, say) must
+        // not hold up every request waiting for this token.
         response = await _client.post(_tokenEndpoint, body: {
           'client_id': _activeClientId,
           if (!_phone) 'client_secret': clientSecret,
           ...params,
-        });
+        }).timeout(requestTimeout);
+      } on TimeoutException catch (e) {
+        failure = e;
+        break; // another wait of the same length won't help
       } catch (e) {
         failure = e;
       }
     }
     if (response == null) {
-      throw CalendarException('Could not reach Google ($failure)', offline: true);
+      throw CalendarException(
+          failure is TimeoutException
+              ? tr('Google did not answer in time. Showing the events saved on this device.')
+              : 'Could not reach Google (${describeFailure(failure!)})',
+          offline: true,
+          noConnection: isNoConnection(failure));
     }
     final res = response;
-    final json = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    final Map<String, dynamic> json;
+    try {
+      json = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    } catch (_) {
+      // Not Google's answer (a Wi-Fi login page, or Google having trouble).
+      throw CalendarException(
+          tr('Google sign-in did not answer as expected (error {status}).',
+              {'status': res.statusCode}),
+          offline: true);
+    }
     if (res.statusCode == 200) return json;
+    // Google busy: the sign-in is fine, try again later.
+    if (res.statusCode == 429 || res.statusCode >= 500) {
+      throw CalendarException(
+          tr('Google sign-in did not answer as expected (error {status}).',
+              {'status': res.statusCode}),
+          offline: true);
+    }
     if (json['error'] == 'invalid_grant' && params['grant_type'] == 'refresh_token') {
       await signOut();
       throw CalendarException(
@@ -556,18 +588,38 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   @override
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
     final calendars = await listCalendars();
-    final lists = await Future.wait([
+    final results = await Future.wait([
       for (final c in calendars)
-        _eventsIn(c, start, end).catchError((Object e) {
-          // One broken calendar (a shared one that was removed, say) must not
-          // hide the others. Being offline does stop everything, so the
-          // caller can fall back to what it saved.
-          if (e is CalendarException && e.offline) throw e;
-          debugPrint('Google: could not read ${c.name}: $e');
-          return const <CalendarEvent>[];
-        }),
+        _eventsIn(c, start, end).then<Object>((l) => l, onError: (Object e) => e),
     ]);
-    return [for (final l in lists) ...l];
+    // One broken calendar (a shared one that was removed, say) must not hide
+    // the others; but it must not pass for an empty one either, or its
+    // events would vanish without a word (and the saved copy with them).
+    final events = <CalendarEvent>[];
+    final failed = <CalendarInfo>[];
+    final problems = <CalendarException>[];
+    for (var i = 0; i < calendars.length; i++) {
+      final r = results[i];
+      if (r is List<CalendarEvent>) {
+        events.addAll(r);
+      } else {
+        debugPrint('Google: could not read ${calendars[i].name}: $r');
+        failed.add(calendars[i]);
+        problems.add(r is CalendarException ? r : CalendarException('$r'));
+      }
+    }
+    if (failed.isEmpty) return events;
+    final first = problems.first;
+    throw PartialReadException(
+      failed.length == calendars.length
+          ? first.message
+          : tr('Could not read the calendar "{name}": {error}',
+              {'name': failed.map((c) => c.name).join(', '), 'error': first.message}),
+      events: events,
+      failedCalendars: {for (final c in failed) c.id},
+      offline: problems.every((p) => p.offline),
+      noConnection: problems.every((p) => p.noConnection),
+    );
   }
 
   Future<List<CalendarEvent>> _eventsIn(
@@ -584,8 +636,14 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
         'pageToken': ?page,
       });
       for (final e in (json['items'] as List? ?? const [])) {
-        final ev = parseEvent(e as Map<String, dynamic>, cal.id);
-        if (ev != null) out.add(ev);
+        // One event in a shape we don't expect skips that event, not the
+        // whole calendar.
+        try {
+          final ev = parseEvent(e as Map<String, dynamic>, cal.id);
+          if (ev != null) out.add(ev);
+        } catch (err) {
+          debugPrint('Google: skipped an event in ${cal.name}: $err');
+        }
       }
       page = json['nextPageToken'] as String?;
     } while (page != null);
@@ -887,6 +945,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     final root = base ?? _api;
     final uri = root.replace(
         path: '${root.path}$path', queryParameters: query?.isEmpty ?? true ? null : query);
+    var retried = false;
     for (var attempt = 0;; attempt++) {
       final req = http.Request(method, uri)
         ..headers['Authorization'] = 'Bearer ${await _token()}';
@@ -896,10 +955,29 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       }
       final http.Response res;
       try {
-        res = await http.Response.fromStream(
-            await _client.send(req).timeout(const Duration(seconds: 30)));
+        // The whole answer, body included: a connection that stalls halfway
+        // (after the computer slept, say) must not leave the read hanging.
+        res = await _client
+            .send(req)
+            .then(http.Response.fromStream)
+            .timeout(requestTimeout);
+      } on TimeoutException {
+        throw CalendarException(
+            tr('Google Calendar did not answer in time. Showing the events saved on this device.'),
+            offline: true);
       } catch (e) {
-        throw CalendarException('Could not reach Google Calendar ($e)', offline: true);
+        // A kept-alive connection the network dropped meanwhile (the
+        // computer slept) fails at once; a fresh one usually works. Only
+        // reads: a write may have arrived before the answer was lost.
+        if (method == 'GET' && !retried && !isNoConnection(e)) {
+          retried = true;
+          attempt--;
+          continue;
+        }
+        throw CalendarException(
+            'Could not reach Google Calendar (${describeFailure(e)})',
+            offline: true,
+            noConnection: isNoConnection(e));
       }
       if (res.statusCode == 401 && attempt == 0) {
         _accessToken = null; // expired early: refresh once and retry

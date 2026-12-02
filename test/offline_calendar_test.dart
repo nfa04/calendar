@@ -16,8 +16,16 @@ class _Server implements CalendarProvider {
   String? refuse; // an id the server will not change
 
   void _net() {
-    if (offline) throw const CalendarException('no network', offline: true);
+    if (offline) {
+      throw const CalendarException('no network', offline: true, noConnection: true);
+    }
   }
+
+  /// Reads fail the way Google does when it is slow or busy; writes work.
+  bool readTrouble = false;
+
+  /// Calendars whose events can't be read; the others answer.
+  Set<String> failing = {};
 
   @override
   bool get isAvailable => true;
@@ -40,9 +48,18 @@ class _Server implements CalendarProvider {
   @override
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
     _net();
-    return events.values
+    if (readTrouble) {
+      throw const CalendarException('Google did not answer in time', offline: true);
+    }
+    final all = events.values
         .where((e) => e.start.isBefore(end) && e.end.isAfter(start))
         .toList();
+    if (failing.isNotEmpty) {
+      throw PartialReadException('Could not read Holidays',
+          events: [for (final e in all) if (!failing.contains(e.calendarId)) e],
+          failedCalendars: failing);
+    }
+    return all;
   }
 
   @override
@@ -292,5 +309,87 @@ void main() {
     account = 'other@x';
     expect(await titles(c), isEmpty);
     expect(CalendarOutbox.instance.queued.value, 0);
+  });
+
+  group('a read that goes wrong never hides events', () {
+    test('an event made online stays when the next read fails, and it is said', () async {
+      final c = open();
+      await c.createEvent(
+          title: 'Early', start: DateTime(2026, 11, 24, 9), end: DateTime(2026, 11, 24, 10));
+      expect(await titles(c), ['Early']);
+
+      server.readTrouble = true;
+      await c.createEvent(
+          title: 'Made here', start: DateTime(2026, 11, 25, 9), end: DateTime(2026, 11, 25, 10));
+      expect(server.log, contains('create Made here'), reason: 'sent, not queued');
+      expect(await titles(c), ['Early', 'Made here']);
+      expect(c.warning, isNotNull, reason: 'the calendar must not just stop updating');
+
+      // Once reads work again the server's answer is the truth, without doubles.
+      server.readTrouble = false;
+      expect(await titles(c), ['Early', 'Made here']);
+      expect(c.warning, isNull);
+    });
+
+    test('changed and deleted online, then a failed read: shown as changed', () async {
+      final c = open();
+      await c.createEvent(
+          title: 'Move me', start: DateTime(2026, 11, 24, 9), end: DateTime(2026, 11, 24, 10));
+      await c.createEvent(
+          title: 'Drop me', start: DateTime(2026, 11, 26, 9), end: DateTime(2026, 11, 26, 10));
+      final shown = await c.listEvents(mon, sun);
+      await c.updateEvent(shown.firstWhere((e) => e.title == 'Move me'),
+          title: 'Moved', start: DateTime(2026, 11, 27, 9), end: DateTime(2026, 11, 27, 10));
+      await c.deleteEvent(shown.firstWhere((e) => e.title == 'Drop me'));
+
+      server.readTrouble = true;
+      expect(await titles(c), ['Moved']);
+    });
+
+    test('one calendar failing keeps its saved events and refreshes the others', () async {
+      final c = open();
+      server.events['h'] = CalendarEvent(
+          id: 'h', calendarId: 'g:ro', title: 'Holiday',
+          start: DateTime(2026, 11, 26), end: DateTime(2026, 11, 27), isAllDay: true);
+      await c.createEvent(
+          title: 'Mine', start: DateTime(2026, 11, 24, 9), end: DateTime(2026, 11, 24, 10));
+      expect(await titles(c), ['Holiday', 'Mine']);
+
+      server.failing = {'g:ro'};
+      await c.createEvent(
+          title: 'New', start: DateTime(2026, 11, 25, 9), end: DateTime(2026, 11, 25, 10));
+      expect(await titles(c), ['Holiday', 'Mine', 'New']);
+      expect(c.warning, 'Could not read Holidays');
+
+      // And it stays that way in the saved copy.
+      server.offline = true;
+      expect(await titles(c), ['Holiday', 'Mine', 'New']);
+      expect(c.warning, isNull, reason: 'no connection is not an error');
+    });
+  
+    test('deleted on another device, then one calendar fails: it stays deleted', () async {
+      final c = open();
+      await c.createEvent(
+          title: 'Made', start: DateTime(2026, 11, 24, 9), end: DateTime(2026, 11, 24, 10));
+      server.events.clear(); // deleted on the phone
+      server.failing = {'g:ro'}; // another calendar can't be read
+      expect(await titles(c), isEmpty, reason: 'its calendar answered: no ghost');
+    });
+
+    test("a read of another week doesn't drop what this week still needs", () async {
+      final c = open();
+      final nextMon = DateTime(2026, 11, 30), nextSun = DateTime(2026, 12, 7);
+      Future<List<String>> next() async =>
+          (await c.listEvents(nextMon, nextSun)).map((e) => e.title).toList();
+      expect(await next(), isEmpty);
+      await c.createEvent(
+          title: 'Next week', start: DateTime(2026, 12, 1, 9), end: DateTime(2026, 12, 1, 10));
+      server.readTrouble = true;
+      expect(await next(), ['Next week']);
+      server.readTrouble = false;
+      expect(await titles(c), isEmpty); // this week read fine
+      server.readTrouble = true;
+      expect(await next(), ['Next week'], reason: 'still not in the saved copy');
+    });
   });
 }

@@ -140,7 +140,7 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     } on CalendarException catch (e) {
       final saved = p.getString(_calendarsKey);
       if (saved == null) rethrow;
-      if (!e.offline) warning = e.message;
+      if (!e.noConnection) warning = e.message;
       return [
         for (final m in jsonDecode(saved) as List)
           _calendarFromJson(m as Map<String, dynamic>),
@@ -150,35 +150,106 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
 
   @override
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
-    warning = null;
+    final r = await read(start, end);
+    warning = r.warning;
+    return r.events;
+  }
+
+  /// [listEvents] with why saved events stand in for the server's, for
+  /// this read alone ([warning] is whichever read finished last).
+  Future<({List<CalendarEvent> events, String? warning})> read(
+      DateTime start, DateTime end) async {
+    String? warning;
     // Send what is waiting first, so the server's answer already has it.
     if ((await _locked(_queue)).isNotEmpty) await flush();
     List<CalendarEvent> base;
+    // A change sent while this read is on its way may not be in its answer.
+    final sentBefore = [..._sentSinceRead];
+    // The calendars that did not answer (none when all did).
+    Set<String> failed = const {};
     try {
       base = await inner.listEvents(start, end);
-      // Saved in the background: the events are shown without waiting for
-      // the database. Writes run in order, so a later read sees this one.
-      final store = _store;
-      if (store != null) {
-        _saving = store
-            .replaceCachedEvents(source, start, end, [
-              for (final e in base)
-                (
-                  e.start.millisecondsSinceEpoch,
-                  e.end.millisecondsSinceEpoch,
-                  jsonEncode(_eventToJson(e)),
-                ),
-            ])
-            .catchError((Object e) => debugPrint('Event cache: $e'));
+    } on PartialReadException catch (e) {
+      // Some calendars answered: theirs are fresh, the others as saved.
+      // A calendar switched off here is not worth a message.
+      if (!e.noConnection && !e.failedCalendars.every(isHidden)) {
+        warning = e.message;
       }
+      failed = e.failedCalendars;
+      final store = _store;
+      base = [
+        ...e.events,
+        if (store != null)
+          for (final c in await _cached(store, start, end))
+            if (failed.contains(c.calendarId)) c,
+      ];
     } on CalendarException catch (e) {
       final store = _store;
       if (store == null) rethrow;
-      if (!e.offline) warning = e.message;
+      if (!e.noConnection) warning = e.message;
       base = await _cached(store, start, end);
+      // Nothing new to save.
+      final ops = await _locked(() async => [...await _queue()]);
+      return (
+        events: _overlay(base, [..._sentSinceRead, ...ops], start, end),
+        warning: warning,
+      );
     }
+    // Saved in the background: the events are shown without waiting for
+    // the database. Writes run in order, so a later read sees this one.
+    final store = _store;
+    if (store != null) {
+      _saving = store
+          .replaceCachedEvents(source, start, end, [
+            for (final e in base)
+              (
+                e.start.millisecondsSinceEpoch,
+                e.end.millisecondsSinceEpoch,
+                jsonEncode(_eventToJson(e)),
+              ),
+          ])
+          .catchError((Object e) => debugPrint('Event cache: $e'));
+    }
+    // The server's answer (and now the saved copy) has the changes sent
+    // before this read, where it covers them: wholly inside this range, in
+    // a calendar that answered. Those are done; laid over the answer they
+    // would undo what happened since on another device.
+    _sentSinceRead.removeWhere((op) =>
+        sentBefore.contains(op) && _answeredBy(op, start, end, failed));
     final ops = await _locked(() async => [...await _queue()]);
-    return _overlay(base, ops, start, end);
+    return (
+      events: _overlay(base, [..._sentSinceRead, ...ops], start, end),
+      warning: warning,
+    );
+  }
+
+  /// Whether a read of [from, to) where [failed] didn't answer has [op].
+  static bool _answeredBy(_Op op, DateTime from, DateTime to, Set<String> failed) {
+    bool inside(CalendarEvent e) =>
+        e.start.isBefore(to) && (e.end.isAfter(from) || !e.start.isBefore(from));
+    final positions = [
+      op.event,
+      if (op.kind == _Kind.update) op.edit!.applyTo(op.event),
+    ];
+    if (!positions.every(inside)) return false;
+    // (A new event without a calendar asked for has the one the account
+    // picks by the same rule: its own calendar, else the first writable.)
+    return !failed.contains(op.event.calendarId);
+  }
+
+  /// Whether a calendar is switched off on this device (set by the
+  /// calendar service): its read failures aren't worth a message.
+  static bool Function(String calendarId) isHidden = (_) => false;
+
+  /// Changes that reached the server but that no read has brought back yet.
+  /// When a read then fails, they are laid over the saved copy, which
+  /// doesn't have them: an event made a moment ago must not vanish because
+  /// the next read went wrong.
+  final _sentSinceRead = <_Op>[];
+
+  void _sent(_Op op) {
+    _sentSinceRead.add(op);
+    if (_sentSinceRead.length > 200) _sentSinceRead.removeAt(0);
   }
 
   /// The last cache write, so a read of saved events waits for it.
@@ -200,7 +271,8 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     final store = _store;
     if (store == null) return const [];
     final ops = await _locked(() async => [...await _queue()]);
-    return _overlay(await _cached(store, start, end), ops, start, end);
+    return _overlay(
+        await _cached(store, start, end), [..._sentSinceRead, ...ops], start, end);
   }
 
   /// [base] as it will look once the waiting changes are sent.
@@ -215,10 +287,16 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     for (final op in ops) {
       switch (op.kind) {
         case _Kind.create:
-          if (inRange(op.event)) out.add(op.event);
+          // A sent one may already be in what the server answered.
+          if (inRange(op.event) && !out.any((e) => e.id == op.event.id)) {
+            out.add(op.event);
+          }
         case _Kind.update:
           final i = out.indexWhere((e) => same(e, op.event));
           final changed = op.edit!.applyTo(i >= 0 ? out.removeAt(i) : op.event);
+          // A sent change the server's answer already has (moved, so it
+          // wasn't found at its old time).
+          if (i < 0 && out.any((e) => same(e, changed))) continue;
           if (inRange(changed)) out.add(changed);
         case _Kind.delete:
           out.removeWhere((e) => same(e, op.event));
@@ -242,9 +320,23 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     EventExtras extras = const EventExtras(),
   }) =>
       _locked(() async {
+        Future<CalendarEvent> made(String id) async => CalendarEvent(
+              id: id,
+              // Shown in the calendar it will most likely land in.
+              calendarId: calendarId ?? await _likelyDefault(),
+              title: title,
+              start: start,
+              end: end,
+              isAllDay: isAllDay,
+              description: description,
+              location: location,
+              attendees: attendees,
+              extras: extras,
+              recurring: extras.repeat != null,
+            );
         if ((await _queue()).isEmpty) {
           try {
-            return await inner.createEvent(
+            final id = await inner.createEvent(
                 title: title,
                 start: start,
                 end: end,
@@ -254,24 +346,17 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
                 calendarId: calendarId,
                 attendees: attendees,
                 extras: extras);
+            // A repeating event comes back as occurrences, which a read
+            // must bring; one occurrence laid over could be wrong.
+            if (extras.repeat == null) {
+              _sent(_Op(_Kind.create, await made(id), calendarId: calendarId));
+            }
+            return id;
           } on CalendarException catch (e) {
             if (!e.offline) rethrow;
           }
         }
-        final event = CalendarEvent(
-          id: '$pendingPrefix$source:${_random()}',
-          // Shown in the calendar it will most likely land in.
-          calendarId: calendarId ?? await _likelyDefault(),
-          title: title,
-          start: start,
-          end: end,
-          isAllDay: isAllDay,
-          description: description,
-          location: location,
-          attendees: attendees,
-          extras: extras,
-          recurring: extras.repeat != null,
-        );
+        final event = await made('$pendingPrefix$source:${_random()}');
         await _enqueue(_Op(_Kind.create, event, calendarId: calendarId));
         return event.id;
       });
@@ -308,7 +393,7 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
         final target = _resolve(event);
         if (ops.isEmpty) {
           try {
-            return await inner.updateEvent(target,
+            await inner.updateEvent(target,
                 title: title,
                 start: start,
                 end: end,
@@ -317,6 +402,8 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
                 location: location,
                 attendees: attendees,
                 extras: extras);
+            if (extras?.repeat == null) _sent(_Op(_Kind.update, target, edit: edit));
+            return;
           } on CalendarException catch (e) {
             if (!e.offline) rethrow;
           }
@@ -351,7 +438,9 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
         final target = _resolve(event);
         if (ops.isEmpty) {
           try {
-            return await inner.deleteEvent(target);
+            await inner.deleteEvent(target);
+            _sent(_Op(_Kind.delete, target));
+            return;
           } on CalendarException catch (e) {
             if (!e.offline) rethrow;
           }
@@ -420,6 +509,7 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
       await p.remove(_calendarsKey);
       if (_ops != null) CalendarOutbox.instance.queued.value -= _ops!.length;
       _ops = null;
+      _sentSinceRead.clear();
       now == null ? await p.remove(key) : await p.setString(key, now);
     }
     _knownAccount = now;
@@ -467,7 +557,7 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     final e = op.event;
     switch (op.kind) {
       case _Kind.create:
-        _resolved[e.id] = await inner.createEvent(
+        final id = _resolved[e.id] = await inner.createEvent(
             title: e.title,
             start: e.start,
             end: e.end,
@@ -477,6 +567,9 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
             calendarId: op.calendarId,
             attendees: e.attendees,
             extras: e.extras);
+        if (e.extras.repeat == null) {
+          _sent(_Op(_Kind.create, _copy(e, id: id), calendarId: op.calendarId));
+        }
       case _Kind.update:
         final x = op.edit!;
         await inner.updateEvent(e,
@@ -488,8 +581,10 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
             location: x.location,
             attendees: x.attendees,
             extras: x.extras);
+        if (x.extras?.repeat == null) _sent(op);
       case _Kind.delete:
         await inner.deleteEvent(e);
+        _sent(op);
     }
   }
 

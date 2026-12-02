@@ -117,9 +117,13 @@ class _MonthGrid extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(top: 2, left: 2),
                   child: Wrap(spacing: 2, runSpacing: 2, children: [
+                    // One mark per event; with a single calendar there
+                    // is no calendar colour, but the mark must still show
+                    // (or a day with events would look empty).
                     for (final e in list.take(6))
                       _CalendarChip(
-                          CalendarService.instance.calendarColor(e.calendarId)),
+                          CalendarService.instance.calendarColor(e.calendarId) ??
+                              _inkColor.withValues(alpha: 0.55)),
                   ]),
                 )
               else if (list.isNotEmpty && room > 0) ...[

@@ -7,6 +7,7 @@ import 'calendar_provider.dart';
 import 'composite_calendar_provider.dart';
 import 'device_calendar_provider.dart';
 import 'models.dart';
+import 'offline_calendar.dart';
 import 'unsupported_calendar_provider.dart';
 import '../l10n.dart';
 
@@ -61,6 +62,7 @@ class CalendarService {
     final prefs = await SharedPreferences.getInstance();
     _hidden = (prefs.getStringList(_hiddenKey) ?? const []).toSet();
     _settingsLoaded = true;
+    OfflineCalendar.isHidden = _hidden.contains;
   }
 
   static const _defaultKey = 'default_calendar_id';
@@ -124,6 +126,7 @@ class CalendarService {
   }
 
   Map<String, Color?> _colors = const {};
+  Map<String, String> _names = const {};
 
   /// Colour of each calendar, kept from the last [listEvents] so the UI can
   /// look it up synchronously.
@@ -131,6 +134,7 @@ class CalendarService {
     try {
       final all = await _provider.listCalendars();
       _colors = {for (final c in all) c.id: c.color};
+      _names = {for (final c in all) c.id: c.name};
     } catch (_) {
       // Keep the previous colours; the chip is only decoration.
     }
@@ -178,15 +182,62 @@ class CalendarService {
 
   /// Events overlapping [start, end) from the calendars the user has enabled.
   /// Empty without access.
-  Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async {
-    if (!_provider.isAvailable) return const [];
+  Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async =>
+      (await readEvents(start, end)).events;
+
+  /// [listEvents] with why an account failed in this very read, if one did
+  /// (saved events then stand in for its).
+  Future<({List<CalendarEvent> events, String? problem})> readEvents(
+      DateTime start, DateTime end) async {
+    if (!_provider.isAvailable) return (events: <CalendarEvent>[], problem: null);
     await _loadSettings();
     // The colours are fetched alongside, not after, the events.
     final colors = _refreshCalendarColors();
-    final events = await _provider.listEvents(start, end);
+    final p = _provider;
+    final List<CalendarEvent> events;
+    String? problem;
+    if (p is CompositeCalendarProvider) {
+      final r = await p.readEvents(start, end);
+      events = r.events;
+      problem = r.problem;
+    } else {
+      events = await p.listEvents(start, end);
+    }
     await colors;
-    return events.where((e) => !_hidden.contains(e.calendarId)).toList();
+    // Kept across reads (the reminders read other ranges meanwhile).
+    for (final e in events) {
+      if (_hidden.contains(e.calendarId)) _leftOut[e.id] = e.calendarId;
+    }
+    if (_leftOut.length > 500) _leftOut.clear();
+    return (
+      events: events.where((e) => !_hidden.contains(e.calendarId)).toList(),
+      problem: problem,
+    );
   }
+
+  /// Events left out of reads because their calendar is switched off:
+  /// event id -> calendar id.
+  final Map<String, String> _leftOut = {};
+
+  /// The switched-off calendar the new event [eventId] went to, if it did,
+  /// so it doesn't just vanish. [calendarId] is the one it was saved to,
+  /// when known.
+  Future<String?> hiddenCalendarOf(String eventId, {String? calendarId}) async {
+    await _loadSettings();
+    final cal = calendarId ?? await defaultCalendarId();
+    if (cal != null) return _hidden.contains(cal) ? cal : null;
+    // The account chose: as the last reads found it (a repeating event's
+    // occurrences have the series' id and a suffix).
+    for (final MapEntry(:key, :value) in _leftOut.entries) {
+      if (key == eventId || key.startsWith('${eventId}_')) {
+        return _hidden.contains(value) ? value : null;
+      }
+    }
+    return null;
+  }
+
+  /// The name of [calendarId], as of the last read.
+  String? calendarName(String calendarId) => _names[calendarId];
 
   /// The events of [listEvents] as last saved on the device, without
   /// waiting for the online accounts; null where nothing is saved (backends

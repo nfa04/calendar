@@ -10,6 +10,7 @@ import 'calendar/accounts.dart';
 import 'contact_accounts.dart';
 import 'calendar/calendar_service.dart';
 import 'effects_settings.dart';
+import 'version.dart';
 import 'export/export_style.dart';
 import 'style_card.dart';
 import 'sync/sync_engine.dart';
@@ -123,6 +124,12 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           if (_calendars.any((c) => !c.readOnly))
             _DefaultCalendar(calendars: _calendars),
+          // Which build this is, when something needs looking into.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
+            child: Text(tr('Version {version}', {'version': appVersion}),
+                style: const TextStyle(fontSize: 12, color: Color(0xFF9A9A9F))),
+          ),
         ],
       ),
     );

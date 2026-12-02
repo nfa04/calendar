@@ -262,6 +262,17 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     Reminders.instance.opened.addListener(_reminderOpened);
     _detailsOpen.addListener(_reminderOpened);
     SyncEngine.instance.syncNow();
+    // A computer may keep the app open for days: changes made elsewhere
+    // (on a phone) show up without waiting for the window to be switched to.
+    _refresh = Timer.periodic(const Duration(minutes: 5), (_) {
+      // A desktop window that is shown but not focused is "inactive".
+      final state = WidgetsBinding.instance.lifecycleState;
+      if (mounted &&
+          (state == AppLifecycleState.resumed ||
+              state == AppLifecycleState.inactive)) {
+        _loadEvents();
+      }
+    });
     // The app may have been opened from a reminder before this page was up.
     WidgetsBinding.instance.addPostFrameCallback((_) => _reminderOpened());
   }
@@ -323,6 +334,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     Reminders.instance.opened.removeListener(_reminderOpened);
     _detailsOpen.removeListener(_reminderOpened);
     _soon?.cancel();
+    _refresh?.cancel();
     _turnCtl.dispose();
     _titleFade.dispose();
     super.dispose();
@@ -418,11 +430,12 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
           }
         }
       }
-      final events = granted
-          ? await _calendar.listEvents(first, last)
-          : const <CalendarEvent>[];
+      final read = granted
+          ? await _calendar.readEvents(first, last)
+          : (events: const <CalendarEvent>[], problem: null);
       if (!mounted || id != _loadId) return; // superseded by a newer load
-      final problem = _calendar.lastError;
+      final events = read.events;
+      final problem = read.problem;
       // Signed out of Google in the browser: ask to sign in again. That
       // leaves the app for Google's page, so only on a tap: the message
       // carries the button.
@@ -589,7 +602,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     String? calendarId,
     EventExtras extras = const EventExtras(),
   }) async {
-    await _queuedNote(
+    final id = await _queuedNote(
       () => _calendar.createEvent(
         calendarId: calendarId,
         title: title,
@@ -604,9 +617,38 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
     );
     await _loadEvents();
     _reloadSoon();
+    _sayIfHidden(id, calendarId);
+  }
+
+  /// A new event in a calendar switched off on this device would just
+  /// vanish: say where it went, and offer to show that calendar.
+  Future<void> _sayIfHidden(String eventId, String? calendarId) async {
+    final cal = await _calendar.hiddenCalendarOf(
+      eventId,
+      calendarId: calendarId,
+    );
+    if (cal == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 10),
+        content: Text(
+          tr('Saved in "{calendar}", which is switched off on this device.', {
+            'calendar': _calendar.calendarName(cal) ?? cal,
+          }),
+        ),
+        action: SnackBarAction(
+          label: tr('Show it'),
+          onPressed: () async {
+            await _calendar.setCalendarVisible(cal, true);
+            _loadEvents();
+          },
+        ),
+      ),
+    );
   }
 
   Timer? _soon;
+  Timer? _refresh;
 
   /// The system calendar can take a moment to list a new event (Android
   /// expands instances in the background), so look once more shortly after.
@@ -2801,7 +2843,7 @@ class _SectionView extends StatelessWidget {
                           final atLeast = typing
                               ? 0
                               : math.min(2, total - reserved - 1);
-                          final maxLines = math
+                          var maxLines = math
                               .max(
                                 (box.maxHeight * share / line + 1e-6).floor() -
                                     reserved,
@@ -2809,11 +2851,40 @@ class _SectionView extends StatelessWidget {
                               )
                               .clamp(0, 1000);
                           final events = section.events;
+                          // Even shorter (a small window): the events still
+                          // get a line, so they never vanish without a
+                          // trace; the line to add one waits until the day
+                          // is opened with "+n more" if there's no room.
+                          var showComposer = composer;
+                          // No room for an event and the add line: "+n
+                          // more" alone, which opens the day with both.
+                          var onlyMore = false;
+                          if (!typing &&
+                              maxLines == 0 &&
+                              events.isNotEmpty &&
+                              total >= 1) {
+                            if (total - reserved >= 1) {
+                              maxLines = 1;
+                            } else if (!expanded) {
+                              maxLines = 1;
+                              showComposer = false;
+                              onlyMore = true;
+                            }
+                          }
                           final overflow =
+                              onlyMore ||
                               !expanded && events.length > maxLines;
+                          // One line only: the first event, with "+n" at
+                          // its end, rather than "+n more" alone and a day
+                          // that looks empty.
+                          final inlineMore = overflow && maxLines == 1;
                           var shown = overflow
                               ? events
-                                    .take((maxLines - 1).clamp(0, maxLines))
+                                    .take(
+                                      inlineMore
+                                          ? 1
+                                          : (maxLines - 1).clamp(0, maxLines),
+                                    )
                                     .toList()
                               : events;
                           // The event being edited stays on the page, in
@@ -2853,6 +2924,12 @@ class _SectionView extends StatelessWidget {
                                         else
                                           _EventLine(
                                             event: e,
+                                            moreAfter:
+                                                inlineMore &&
+                                                    identical(e, shown.last)
+                                                ? more
+                                                : null,
+                                            onMoreTap: onToggleExpand,
                                             onTap:
                                                 section.onEventSave == null ||
                                                     onEdit == null
@@ -2870,7 +2947,9 @@ class _SectionView extends StatelessWidget {
                                                     ),
                                                   ),
                                           ),
-                                      if (more > 0 && maxLines > 0)
+                                      if (more > 0 &&
+                                          maxLines > 0 &&
+                                          !inlineMore)
                                         _EventLine.more(
                                           count: more,
                                           onTap: onToggleExpand,
@@ -2880,7 +2959,7 @@ class _SectionView extends StatelessWidget {
                                           count: -1,
                                           onTap: onToggleExpand,
                                         ),
-                                      if (composer)
+                                      if (showComposer)
                                         _EventComposer(
                                           key: ValueKey(
                                             'compose/${section.storageKey}',
@@ -3006,13 +3085,23 @@ class _EventLine extends StatefulWidget {
     required CalendarEvent this.event,
     this.onTap,
     this.onPeopleTap,
+    this.moreAfter,
+    this.onMoreTap,
   }) : moreCount = 0;
 
   /// "+n more" (or, with a negative [count], "Show less").
   const _EventLine.more({required int count, this.onTap})
     : event = null,
       onPeopleTap = null,
+      moreAfter = null,
+      onMoreTap = null,
       moreCount = count;
+
+  /// A day with room for one line only: how many more events it has, said
+  /// at the end of this one ("+2"), so the day never looks empty. Zero
+  /// still offers to open the day ("+").
+  final int? moreAfter;
+  final VoidCallback? onMoreTap;
 
   final VoidCallback? onTap;
 
@@ -3100,6 +3189,18 @@ class _EventLineState extends State<_EventLine> {
                   style: TextStyle(fontSize: 14, color: _inkColor),
                 ),
               ),
+              if (widget.moreAfter case final n?)
+                InkWell(
+                  onTap: widget.onMoreTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Text(
+                      n > 0 ? '+$n' : '+',
+                      strutStyle: _lineStrut(line),
+                      style: TextStyle(fontSize: 12, color: _mutedColor),
+                    ),
+                  ),
+                ),
             ] else
               Text(
                 moreCount < 0

@@ -372,7 +372,19 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     for (final a in CalendarAccounts.instance.set) {
       if (!await fromApp(a.key)) continue;
       calendars.addAll(await a.provider.inner.listCalendars());
-      events.addAll(await a.provider.inner.listEvents(from, to));
+      try {
+        events.addAll(await a.provider.inner.listEvents(from, to));
+      } on PartialReadException catch (e) {
+        // One calendar failing must not stop the others' reminders; for it,
+        // what the device saved is the best there is.
+        events.addAll(e.events);
+        try {
+          events.addAll([
+            for (final s in await a.provider.savedEvents(from, to))
+              if (e.failedCalendars.contains(s.calendarId)) s,
+          ]);
+        } catch (_) {}
+      }
     }
     if (await fromApp(ReminderSource.device)) {
       final device = DeviceCalendarProvider();

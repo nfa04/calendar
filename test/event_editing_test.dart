@@ -339,6 +339,27 @@ void main() {
     expect(c.extras.reminders, isNull, reason: "the calendar's default");
   });
 
+  testWidgets('a new event in a calendar switched off here says so, and can show it',
+      (tester) async {
+    await open(tester);
+    await tester.runAsync(() => CalendarService.instance.setCalendarVisible('c', false));
+    await tester.pumpAndSettle();
+
+    final tuesday = find.widgetWithText(TextField, 'New event…').at(1);
+    await tester.tap(tuesday);
+    await tester.pump();
+    await tester.enterText(tuesday, 'Run');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(cal.creates, hasLength(1));
+    expect(find.text('Saved in "Cal", which is switched off on this device.'), findsOneWidget);
+
+    await tester.tap(find.text('Show it'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Run'), findsWidgets);
+    expect(find.textContaining('Dentist'), findsOneWidget);
+  });
+
   testWidgets('a created event shows up right away', (tester) async {
     await open(tester);
     final tuesday = find.widgetWithText(TextField, 'New event…').at(1);

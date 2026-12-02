@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -9,6 +10,7 @@ import 'package:xml/xml.dart';
 import 'calendar_provider.dart';
 import 'ical.dart';
 import 'models.dart';
+import 'net_errors.dart';
 import '../l10n.dart';
 
 /// Where and how to reach a CalDAV server.
@@ -572,13 +574,23 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
       if (body != null) req.body = body;
       final http.Response r;
       try {
-        r = await http.Response.fromStream(
-            await _client.send(req).timeout(const Duration(seconds: 30)));
+        // The whole answer, body included: a connection that stalls halfway
+        // (after the computer slept, say) must not leave the read hanging.
+        r = await _client
+            .send(req)
+            .then(http.Response.fromStream)
+            .timeout(const Duration(seconds: 30));
       } on CalendarException {
         rethrow;
-      } catch (e) {
-        throw CalendarException(tr('Could not reach the server: {error}', {'error': e}),
+      } on TimeoutException {
+        throw CalendarException(
+            tr('The calendar server did not answer in time.'),
             offline: true);
+      } catch (e) {
+        throw CalendarException(
+            tr('Could not reach the server: {error}', {'error': describeFailure(e)}),
+            offline: true,
+            noConnection: isNoConnection(e));
       }
       if ({301, 302, 307, 308}.contains(r.statusCode) &&
           r.headers['location'] != null) {
