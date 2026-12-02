@@ -389,5 +389,33 @@ void main() {
       expect(sent.first, isNotNull);
       expect(sent[1], isNotNull, reason: 'same host, https');
     });
+
+    test('a 403 during discovery does not sign her out', () async {
+      final d = CalDavProvider(client: MockClient((req) async => http.Response('', 403)));
+      await d.save(const CalDavConfig(url: 'https://x.org/dav/', username: 'u', password: 'p'));
+      final e = await d.listCalendars().then<Object?>((_) => null, onError: (Object e) => e);
+      expect(e, isA<CalendarException>());
+      expect(d.needsSignIn, isFalse);
+    });
+
+    test('a single 401 is retried; two in a row sign her out', () async {
+      var n = 0;
+      final methods = <String>[];
+      final d = CalDavProvider(client: MockClient((req) async {
+        methods.add(req.method);
+        if (req.method == 'PUT' && n++ == 0) return http.Response('', 401);
+        return http.Response('', 201);
+      }));
+      await d.save(const CalDavConfig(url: 'https://x.org/dav/', username: 'u', password: 'p'));
+      final r = await d.raw('PUT', Uri.parse('https://x.org/dav/a.ics'), body: 'x');
+      expect(r.statusCode, 201);
+      expect(methods, ['PUT', 'PUT']);
+      expect(d.needsSignIn, isFalse);
+
+      final d2 = CalDavProvider(client: MockClient((req) async => http.Response('', 401)));
+      await d2.save(const CalDavConfig(url: 'https://x.org/dav/', username: 'u', password: 'p'));
+      await d2.raw('PROPFIND', Uri.parse('https://x.org/dav/')).then<Object?>((_) => null, onError: (Object e) => e);
+      expect(d2.needsSignIn, isTrue);
+    });
   });
 }

@@ -448,6 +448,10 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     }
   }
 
+  Future<void> _removeRow(_Op op) => _persist(() => op.inFailedTable
+      ? _store?.removeFailed(op.seq)
+      : _store?.removeFromOutbox(op.seq));
+
   void _forget(_Op s) {
     final store = _store;
     if (store == null || s.seq == 0) return;
@@ -785,7 +789,7 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
         final create = _waitingCreate(ops, event);
         if (create != null) {
           create.event = edit.applyTo(create.event);
-          await _store?.updateOutbox(create.seq, create.toJson());
+          await _persist(() => _store?.updateOutbox(create.seq, create.toJson()));
           return;
         }
         final target = _resolve(event);
@@ -809,17 +813,14 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
         await _enqueue(_Op(_Kind.update, target, edit: edit));
       });
 
-  /// From the server when it can be reached; otherwise the event as it is,
-  /// with waiting changes (a new event that hasn't been sent has all of it).
+  /// From the server. A new event that hasn't been sent has all of it here;
+  /// for any other, offline is an error (not a made-up answer).
   @override
   Future<CalendarEvent> loadDetails(CalendarEvent event) async {
     if (isPendingId(event.id) || isNotSavedId(event.id)) return event;
-    try {
-      return await inner.loadDetails(event);
-    } on CalendarException catch (e) {
-      if (!e.offline) rethrow;
-      return event;
-    }
+    // Offline this fails too: the list event has no repeat or reminders,
+    // and showing it as if it did would be wrong. The sheet says so.
+    return inner.loadDetails(event);
   }
 
   @override
@@ -920,7 +921,15 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
         }
         for (final (seq, json) in await store.loadFailed(source)) {
           final op = _Op.fromJson(seq, json);
-          if (op != null) _failed.add(op);
+          if (op == null) continue;
+          if (op.acct != null && me != null && op.acct != me) {
+            // Made under another account: offered in the old-account flow,
+            // never to Try again on this one.
+            op.inFailedTable = true;
+            foreign.add(op);
+          } else {
+            _failed.add(op);
+          }
         }
       } catch (e) {
         _dbFailed(e);
@@ -1002,6 +1011,11 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
         var changed = false;
         while (ops.isNotEmpty) {
           final op = ops.first;
+          // The account changed (a read noticed): these are not for it.
+          final me = account();
+          if (!identical(_ops, ops) || (op.acct != null && me != null && op.acct != me)) {
+            break;
+          }
           try {
             await _net(() => _send(op));
           } on CalendarException catch (e) {
@@ -1017,7 +1031,14 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
           }
           ops.removeAt(0);
           await _persist(() => _store?.removeFromOutbox(op.seq));
-          CalendarOutbox.instance.queued.value--;
+          if (identical(_ops, ops)) {
+            CalendarOutbox.instance.queued.value--;
+          } else {
+            // The account changed meanwhile and its list was loaded again,
+            // with this one in it; it is done.
+            _foreign.removeWhere((o) => o.seq == op.seq && !o.inFailedTable);
+            _reportForeign();
+          }
           changed = true;
         }
         if (ops.isEmpty) {
@@ -1191,13 +1212,14 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
   }
 
   Future<void> _requeue(_Op f, String? calendarId) async {
-    await _dropFailed(f);
     var event = f.event;
     if (f.kind == _Kind.create) {
       event = _copy(event, id: '$pendingPrefix$source:${_random()}', calendarId: calendarId);
     }
     final op = _Op(f.kind, event, calendarId: calendarId, edit: f.edit);
+    // Only once it is safely waiting does the refused entry go.
     await _locked(() => _enqueue(op));
+    await _dropFailed(f);
     CalendarOutbox.instance.sent.value++;
     await flush();
   }
@@ -1249,17 +1271,20 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
   /// edits and deletions of its events can't, and are dropped.
   Future<void> sendOldAccountChanges() async {
     await _queue();
-    final list = _foreign;
-    _foreign = [];
-    for (final op in list) {
-      if (op.kind == _Kind.create) {
-        final event = _copy(op.event,
-            id: '$pendingPrefix$source:${_random()}', calendarId: await _likelyDefault());
-        await _locked(() => _enqueue(_Op(_Kind.create, event)));
+    // Each one leaves the list only after its new copy is safely waiting.
+    try {
+      for (final op in [..._foreign]) {
+        if (op.kind == _Kind.create) {
+          final event = _copy(op.event,
+              id: '$pendingPrefix$source:${_random()}', calendarId: await _likelyDefault());
+          await _locked(() => _enqueue(_Op(_Kind.create, event)));
+        }
+        _foreign.remove(op);
+        await _removeRow(op);
       }
-      await _persist(() => _store?.removeFromOutbox(op.seq));
+    } finally {
+      _reportForeign();
     }
-    _reportForeign();
     CalendarOutbox.instance.sent.value++;
     await flush();
   }
@@ -1269,7 +1294,7 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     final list = _foreign;
     _foreign = [];
     for (final op in list) {
-      await _persist(() => _store?.removeFromOutbox(op.seq));
+      await _removeRow(op);
     }
     _reportForeign();
   }
@@ -1417,6 +1442,9 @@ class _Op {
   // has brought it back since.
   int afterNo = 0;
   bool confirmed = false;
+
+  /// Not stored: its row is in the failed table, not the outbox.
+  bool inFailedTable = false;
 
   String toJson() => jsonEncode({
         'k': kind.name,

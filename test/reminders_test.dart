@@ -314,6 +314,7 @@ class _FakeDelivery implements ReminderDelivery {
   bool closed = true;
   Set<int> lost = {};
   List<DueReminder> waiting = [];
+  var added = 0;
   final shown = <DueReminder>[];
   var replaced = 0;
 
@@ -324,6 +325,15 @@ class _FakeDelivery implements ReminderDelivery {
   Future<void> replaceAll(List<DueReminder> coming) async {
     replaced++;
     waiting = coming;
+  }
+
+  @override
+  Future<void> addAll(List<DueReminder> coming) async {
+    added++;
+    waiting = [
+      ...waiting.where((w) => !coming.any((c) => c.id == w.id)),
+      ...coming,
+    ];
   }
 
   @override

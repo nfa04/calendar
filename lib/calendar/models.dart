@@ -199,7 +199,7 @@ class EventExtras {
   /// For a create only: an id chosen on the device for the new event, so a
   /// create that is sent twice (its first answer was lost) still makes one
   /// event. Google: 5-1024 chars of [a-v0-9] (base32hex). CalDAV: the UID.
-  /// Ignored by [over] and [isEmpty]; providers that can't use it ignore it.
+  /// Ignored by [isEmpty]; [over] keeps the base's; providers that can't use it ignore it.
   final String? newId;
 
   bool get isEmpty =>
@@ -211,6 +211,7 @@ class EventExtras {
     repeat: repeat == null ? base.repeat : (repeat!.isEmpty ? null : repeat),
     busy: busy ?? base.busy,
     url: url == null ? base.url : (url!.isEmpty ? null : url),
+    newId: base.newId ?? newId,
   );
 
   Map<String, Object?> toJson() => {

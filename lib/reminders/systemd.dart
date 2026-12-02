@@ -81,6 +81,15 @@ class SystemdScheduler implements ReminderDelivery {
   }
 
   @override
+  Future<void> addAll(List<DueReminder> coming) async {
+    final have = await _units();
+    for (final r in coming) {
+      final u = _unit(r);
+      if (!have.contains(u)) await _start(u, r);
+    }
+  }
+
+  @override
   Future<void> cancelAll() async => _stop(await _units());
 
   @override

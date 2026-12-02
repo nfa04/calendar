@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _Delivery implements ReminderDelivery {
   bool failShow = false;
   List<DueReminder> waiting = [];
+  var added = 0;
   final shown = <DueReminder>[];
   var replaced = 0;
   @override
@@ -20,6 +21,15 @@ class _Delivery implements ReminderDelivery {
   Future<void> replaceAll(List<DueReminder> coming) async {
     replaced++;
     waiting = coming;
+  }
+
+  @override
+  Future<void> addAll(List<DueReminder> coming) async {
+    added++;
+    waiting = [
+      ...waiting.where((w) => !coming.any((c) => c.id == w.id)),
+      ...coming,
+    ];
   }
 
   @override
@@ -126,6 +136,28 @@ void main() {
     await reminders.reschedule();
     expect(d.replaced, 2);
     expect(d.waiting, isEmpty);
+  });
+
+  test('a failing calendar does not stop new reminders being scheduled', () async {
+    CalendarEvent later(String id, int days) => CalendarEvent(
+          id: id,
+          calendarId: 'caldav:home',
+          title: id,
+          start: DateTime.now().add(Duration(days: days)),
+          end: DateTime.now().add(Duration(days: days, hours: 1)),
+          extras: const EventExtras(reminders: [Duration(minutes: 10)]),
+        );
+    final old = later('old', 1); // one instance: the id holds the start
+    events = [old];
+    await reminders.reschedule();
+    expect(d.waiting, hasLength(1));
+    // Another calendar keeps failing, and a new event arrives meanwhile.
+    failed = true;
+    events = [old, later('new', 2)];
+    await reminders.reschedule();
+    expect(d.replaced, 1, reason: 'nothing waiting is cancelled');
+    expect(d.added, 1);
+    expect(d.waiting, hasLength(2), reason: 'the new reminder is handed over');
   });
 
   test('E1: days are counted by date across the spring clock change', () {

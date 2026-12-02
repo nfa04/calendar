@@ -16,6 +16,9 @@ class _Server implements CalendarProvider {
   var _n = 0;
   String? refuse; // an id the server will not change
 
+  /// Runs in the middle of the next create (after the server stored it).
+  Future<void> Function()? duringCreate;
+
   void _net() {
     if (offline) {
       throw const CalendarException('no network', offline: true, noConnection: true);
@@ -87,6 +90,9 @@ class _Server implements CalendarProvider {
         description: description,
         extras: extras);
     log.add('create $title');
+    final hook = duringCreate;
+    duringCreate = null;
+    await hook?.call();
     return id;
   }
 
@@ -316,6 +322,87 @@ void main() {
     account = 'other@x';
     expect(await titles(c), isEmpty);
     expect(CalendarOutbox.instance.queued.value, 0);
+  });
+
+  test('editing a waiting new event keeps the id chosen for it', () async {
+    final c = open();
+    server.offline = true;
+    await c.createEvent(
+        title: 'Lunch', start: DateTime(2026, 11, 24, 12), end: DateTime(2026, 11, 24, 13));
+    final e = (await c.listEvents(mon, sun)).single;
+    await c.updateEvent(e,
+        title: 'Brunch', extras: const EventExtras(reminders: [Duration(minutes: 5)]));
+    server.offline = false;
+    await c.flush();
+    final made = server.events.values.single;
+    expect(made.title, 'Brunch');
+    expect(made.extras.newId, isNotNull);
+    expect(made.extras.reminders, [const Duration(minutes: 5)]);
+  });
+
+  test('a failed save of Try again keeps the refused change', () async {
+    final c = open();
+    await c.createEvent(
+        title: 'Shared', start: DateTime(2026, 11, 25, 9), end: DateTime(2026, 11, 25, 10));
+    final shared = (await c.listEvents(mon, sun)).single;
+    server.refuse = shared.id;
+    server.offline = true;
+    await c.updateEvent(shared, title: 'Shared 2');
+    server.offline = false;
+    await c.flush();
+    final id = ProblemCenter.instance.active
+        .firstWhere((p) => p.id.startsWith('calendar:failed:'))
+        .id;
+    await store.close(); // from now on every write to the database fails
+    await expectLater(CalendarOutbox.instance.retryFailed(id), throwsA(anything));
+    expect(ProblemCenter.instance.active.any((p) => p.id == id), isTrue,
+        reason: 'still listed, so she can try again');
+  });
+
+  test('an account change during a send stops it: nothing goes to the new account',
+      () async {
+    final c = open();
+    server.offline = true;
+    for (final t in ['A', 'B']) {
+      await c.createEvent(
+          title: t, start: DateTime(2026, 11, 24, 9), end: DateTime(2026, 11, 24, 10));
+    }
+    server.offline = false;
+    server.duringCreate = () async {
+      account = 'other@x';
+      await c.listEvents(mon, sun); // notices the new account
+    };
+    await c.flush();
+    expect(server.log, ['create A']);
+    expect(CalendarOutbox.instance.queued.value, 0);
+    final old = ProblemCenter.instance.active
+        .firstWhere((p) => p.id == 'calendar:old-account:google');
+    expect(old.message, contains('1 calendar change'));
+    await c.flush();
+    expect(server.log, ['create A']);
+  });
+
+  test('a refused change from the previous account is not offered to the new one',
+      () async {
+    final c = open();
+    await c.createEvent(
+        title: 'Shared', start: DateTime(2026, 11, 25, 9), end: DateTime(2026, 11, 25, 10));
+    final shared = (await c.listEvents(mon, sun)).single;
+    server.refuse = shared.id;
+    server.offline = true;
+    await c.updateEvent(shared, title: 'Shared 2');
+    server.offline = false;
+    await c.flush();
+    final id = ProblemCenter.instance.active
+        .firstWhere((p) => p.id.startsWith('calendar:failed:'))
+        .id;
+    c.dispose();
+    account = 'other@x';
+    final again = open();
+    await again.listEvents(mon, sun);
+    expect(await again.retryFailed(id), isFalse);
+    expect(ProblemCenter.instance.active.any((p) => p.id == 'calendar:old-account:google'),
+        isTrue);
   });
 
   group('a read that goes wrong never hides events', () {

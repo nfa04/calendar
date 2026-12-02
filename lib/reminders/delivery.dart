@@ -21,6 +21,11 @@ abstract class ReminderDelivery {
   /// future).
   Future<void> replaceAll(List<DueReminder> coming);
 
+  /// Schedules [coming] besides the reminders waiting (one with the same id
+  /// is replaced), cancelling nothing: for a plan that is not sure of every
+  /// calendar, where a waiting reminder may belong to one that failed.
+  Future<void> addAll(List<DueReminder> coming);
+
   /// Removes every waiting reminder.
   Future<void> cancelAll();
 
@@ -95,6 +100,26 @@ class NotificationPlugin {
     } on UnimplementedError {
       // Not on this platform: the app just opens normally.
     }
+  }
+
+  /// Whether notifications are allowed now, without ever asking (so no
+  /// dialog). Where nothing needs asking, and when it can't be told, true.
+  Future<bool> isAllowed() async {
+    try {
+      final ios = plugin.resolvePlatformSpecificImplementation<
+          IOSFlutterLocalNotificationsPlugin>();
+      if (ios != null) return (await ios.checkPermissions())?.isEnabled ?? false;
+      final mac = plugin.resolvePlatformSpecificImplementation<
+          MacOSFlutterLocalNotificationsPlugin>();
+      if (mac != null) return (await mac.checkPermissions())?.isEnabled ?? false;
+      final android = plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      if (android != null) return await android.areNotificationsEnabled() ?? false;
+    } catch (e) {
+      debugPrint('Notification permission check: $e');
+      return false;
+    }
+    return true;
   }
 
   /// Asks to show notifications where that needs asking; returns whether
@@ -178,6 +203,14 @@ class SystemScheduler implements ReminderDelivery {
   }
 
   @override
+  Future<void> addAll(List<DueReminder> coming) async {
+    final exact = await _canBeExact();
+    for (final r in coming) {
+      await _schedule(r, exact);
+    }
+  }
+
+  @override
   Future<void> replaceAll(List<DueReminder> coming) async {
     // Not cancelAll: a replan must not take back a test reminder waiting.
     for (final p in await _n.plugin.pendingNotificationRequests()) {
@@ -248,6 +281,12 @@ class InAppTimer implements ReminderDelivery {
   Future<void> replaceAll(List<DueReminder> coming) async {
     _coming = [...coming]..sort((a, b) => a.at.compareTo(b.at));
     _arm();
+  }
+
+  @override
+  Future<void> addAll(List<DueReminder> coming) async {
+    final ids = {for (final r in coming) r.id};
+    await replaceAll([..._coming.where((r) => !ids.contains(r.id)), ...coming]);
   }
 
   @override

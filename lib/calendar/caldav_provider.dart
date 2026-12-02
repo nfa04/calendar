@@ -513,9 +513,9 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
     final home = _home!;
     final r = await _send(c, 'PROPFIND', home, depth: '1', body: '''<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:resourcetype/></d:prop></d:propfind>''');
-    if (r.statusCode == 401 || r.statusCode == 403) {
-      throw _wrongPassword(c);
-    }
+    // 403 is "not allowed here", not a bad password; _check words it.
+    if (r.statusCode == 401) throw _wrongPassword(c);
+    if (r.statusCode != 207) _check(r, 'find the notebook calendar');
     for (final resp in _responses(r.body)) {
       if (_isCalendar(resp) && _text(resp, 'displayname') == dataCalendarName) {
         final href = _text(resp, 'href');
@@ -557,9 +557,10 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
     Future<XmlElement?> props(Uri url, String depth, String body) async {
       final r = await _send(c, 'PROPFIND', url, depth: depth, body: '''<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>$body</d:prop></d:propfind>''');
-      if (r.statusCode == 401 || r.statusCode == 403) {
-        throw _wrongPassword(c);
-      }
+      // A 401 is a wrong password (the dialog's, or the saved one after
+      // _send's retry). A 403 on one address is just "not here": the next
+      // entry point is tried, or the final error is shown.
+      if (r.statusCode == 401) throw _wrongPassword(c);
       lastStatus = r.statusCode;
       if (r.statusCode != 207) return null;
       final rs = _responses(r.body);
@@ -612,9 +613,7 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
 <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/"><d:prop>
 <d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>
 </d:prop></d:propfind>''');
-    if (r.statusCode == 401 || r.statusCode == 403) {
-      throw _wrongPassword(c);
-    }
+    if (r.statusCode == 401) throw _wrongPassword(c);
     if (r.statusCode != 207) {
       throw CalendarException(
           tr('The server refused the request ({code}).', {'code': r.statusCode}),
@@ -694,6 +693,10 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
     // The password goes only to the server asked, and to a redirect on the
     // same host over https; a redirect elsewhere is followed without it.
     var sendAuth = true;
+    // A 401 gets one more try before the saved password counts as refused
+    // (a server may blip). A 401 means nothing was processed, so even a
+    // PUT or POST sent again cannot duplicate anything.
+    var retried401 = false;
     for (var hop = 0; hop < 5; hop++) {
       final req = http.Request(method, target)..followRedirects = false;
       req.headers.addAll({
@@ -742,7 +745,13 @@ ${colorHex == null ? '' : '<a:calendar-color>${_escape(colorHex)}</a:calendar-co
       }
       // The saved password no longer works (not the one being tried out in
       // the setup dialog).
-      if (r.statusCode == 401 && identical(c, _config)) throw _wrongPassword(c);
+      if (r.statusCode == 401 && identical(c, _config)) {
+        if (!retried401) {
+          retried401 = true;
+          continue;
+        }
+        throw _wrongPassword(c);
+      }
       return r;
     }
     throw const CalendarException('Too many redirects.');

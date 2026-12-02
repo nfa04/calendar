@@ -569,11 +569,21 @@ class _Rng {
 
 class _Delivery implements ReminderDelivery {
   List<DueReminder> waiting = [];
+  var added = 0;
   final shown = <DueReminder>[];
   @override
   bool get firesWhenClosed => true;
   @override
   Future<void> replaceAll(List<DueReminder> coming) async => waiting = coming;
+  @override
+  Future<void> addAll(List<DueReminder> coming) async {
+    added++;
+    waiting = [
+      ...waiting.where((w) => !coming.any((c) => c.id == w.id)),
+      ...coming,
+    ];
+  }
+
   @override
   Future<void> cancelAll() async => waiting = [];
   @override

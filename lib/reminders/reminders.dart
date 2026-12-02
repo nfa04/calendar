@@ -269,14 +269,19 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
       } else {
         ProblemCenter.instance.clear('reminders-show');
       }
-      // When the read failed and only the saved copy answered, it may not
-      // cover every day: reminders already waiting are left alone rather
-      // than cancelled (the next plan, after a good read, sorts them out).
-      if (!partial) {
-        final coming = [for (final r in due) if (r.at.isAfter(now)) r];
+      // When a read failed and only the saved copy answered for a calendar,
+      // it may not cover every day, and the waiting reminders can't be told
+      // by calendar: they are left alone rather than cancelled, but the new
+      // ones are still scheduled, so one calendar that always fails never
+      // stops the others' reminders (the next plan after a good read sorts
+      // out any that are out of date).
+      final coming = [for (final r in due) if (r.at.isAfter(now)) r];
+      if (partial) {
+        await d.addAll(coming);
+      } else {
         await d.replaceAll(coming);
-        if (d.firesWhenClosed) _ledger.handedOver(coming);
       }
+      if (d.firesWhenClosed) _ledger.handedOver(coming);
       await _ledger.save(now);
       ProblemCenter.instance.clear('reminders-plan');
     } catch (e) {
@@ -407,10 +412,11 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _askOnce() async {
     final p = await SharedPreferences.getInstance();
     if (p.getBool(_askedKey) ?? false) {
-      // Refused before: asks again only where that doesn't show a dialog
-      // (it may have been allowed in the system settings since).
+      // Refused before: only looks (asking again could show the system
+      // dialog out of nowhere); it may have been allowed in the system
+      // settings since. Asking again comes from a tap (settings).
       if (p.getBool(_deniedKey) ?? false) {
-        await _permissionResult(await NotificationPlugin.instance.requestPermission());
+        if (await NotificationPlugin.instance.isAllowed()) await _permissionResult(true);
       }
       return;
     }
