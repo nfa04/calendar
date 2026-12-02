@@ -20,7 +20,6 @@ import 'package:calendar_masha/status_line.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:calendar_masha/theme_settings.dart';
 import 'package:flutter/material.dart';
-import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

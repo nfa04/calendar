@@ -679,7 +679,7 @@ class FakeGoogle {
       } else {
         lagging = (_pageLag[cal!] ?? false) && _stale != null;
       }
-      for (final e in _expanded(cal!, old: lagging ? _stale : null)) {
+      for (final e in _expanded(cal, old: lagging ? _stale : null)) {
         if (e['status'] == 'cancelled' && !leakCancelled) continue;
         final s = e['start'], en = e['end'];
         // Events with no usable times are sent as they are; the app decides.

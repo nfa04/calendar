@@ -140,21 +140,24 @@ class _Server {
     final entry = calendars.where((c) => c['id'] == cal);
     if (entry.isEmpty) return error(404, 'Not Found');
     if (r.method == 'POST') {
-      if (dropWrites)
+      if (dropWrites) {
         throw http.ClientException('Connection reset by peer', r.url);
+      }
       final status = refuse[cal];
       if (status != null) return error(status, 'refused');
       if (entry.first['accessRole'] == 'reader') return error(403, 'Forbidden');
       final e = jsonDecode(text) as Map<String, Object?>;
       final s = e['start'] as Map, en = e['end'] as Map;
       for (final t in [s['dateTime'], en['dateTime']]) {
-        if (t is String && !RegExp(r'(Z|[+-]\d\d:\d\d)$').hasMatch(t))
+        if (t is String && !RegExp(r'(Z|[+-]\d\d:\d\d)$').hasMatch(t)) {
           bareTimes.add(t);
+        }
       }
       final a = _when(s), b = _when(en);
       // What Google refuses: an end before the start.
-      if (a != null && b != null && b.isBefore(a))
+      if (a != null && b != null && b.isBefore(a)) {
         return error(400, 'Invalid start time');
+      }
       // A client-chosen id, like Google: sending it twice is a 409.
       final sent = e['id'];
       if (sent is String &&
@@ -911,8 +914,9 @@ void main() {
           isAllDay: true,
         );
         final s = server.byTitle('a$i').single;
-        if (s.startText != d(day) || s.endText != d(next))
+        if (s.startText != d(day) || s.endText != d(next)) {
           bad.add('$day sent ${s.startText}');
+        }
         final read = await p.listEvents(day, next);
         final hit = read.where((e) => e.title == 'a$i').toList();
         if (hit.length != 1 ||

@@ -24,7 +24,6 @@ import 'package:calendar_masha/calendar/caldav_provider.dart';
 import 'package:calendar_masha/calendar/calendar_provider.dart';
 import 'package:calendar_masha/calendar/composite_calendar_provider.dart';
 import 'package:calendar_masha/calendar/google_calendar_provider.dart';
-import 'package:calendar_masha/calendar/models.dart';
 import 'package:calendar_masha/calendar/offline_calendar.dart';
 import 'package:calendar_masha/ink_book.dart';
 import 'package:calendar_masha/problems.dart';
@@ -228,7 +227,7 @@ void main() {
   });
 
   test('saved events show before the network answers (savedEvents)', () async {
-    final off = accounts.slots.last.provider as OfflineCalendar;
+    final off = accounts.slots.last.provider;
     final s = await off.savedEvents(w0, w2);
     expect(s.map((e) => e.title), containsAll(['Team lunch moved', 'Dentist (made offline)', 'Piano']));
     expect(s.map((e) => e.title), isNot(contains('Old meeting')));
@@ -379,7 +378,7 @@ void main() {
     expect(p.getString('google_email'), 'masha@example.com');
     await titles(w0, w2); // a real request through the token
     expect(g.needsSignIn, isFalse);
-    expect(await p.getString('google_refresh'), 'rt');
+    expect(p.getString('google_refresh'), 'rt');
     expect(p.getString('theme_style'), 'classic');
     expect(p.getInt('ink_color'), 2);
     expect(p.getBool('sync_enabled'), isTrue);
