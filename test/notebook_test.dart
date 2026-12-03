@@ -1,10 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:calendar_masha/notes_book.dart';
 import 'package:calendar_masha/photos.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as im;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +28,38 @@ void main() {
     expect(aspect, closeTo(1.5, 0.01));
     expect(jpeg.length, lessThan(300 * 1024));
     expect(shrink(Uint8List.fromList([1, 2, 3])), isNull);
+  });
+
+  testWidgets('the browser path shrinks a photo with the image decoder',
+      (tester) async {
+    final big = im.Image(width: 1500, height: 3000);
+    im.fill(big, color: im.ColorRgb8(200, 120, 90));
+    final small = await tester.runAsync(
+        () => shrinkInBrowser(Uint8List.fromList(im.encodePng(big))));
+    final out = im.decodeJpg(small!.$1)!;
+    expect(out.height, PhotoBook.maxEdge);
+    expect(out.width, PhotoBook.maxEdge ~/ 2);
+    expect(small.$2, closeTo(0.5, 0.01));
+  });
+
+  testWidgets('on a Mac, a picture Dart cannot read is converted by macOS',
+      (tester) async {
+    final jpeg = im.encodeJpg(im.Image(width: 300, height: 200));
+    Object? asked;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('org.nfa04.calendar/picture'), (call) async {
+      asked = call.arguments;
+      return jpeg;
+    });
+    final heic = Uint8List.fromList([0, 0, 0, 24, 102, 116, 121, 112]);
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    final small = await tester.runAsync(() => shrinkOnMac(heic));
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final none = await tester.runAsync(() => shrinkOnMac(heic));
+    debugDefaultTargetPlatformOverride = null;
+    expect((asked as Map)['maxEdge'], PhotoBook.maxEdge);
+    expect(small!.$2, closeTo(1.5, 0.01));
+    expect(none, isNull);
   });
 
   test('photos are stored, moved, synced in and removed', () async {

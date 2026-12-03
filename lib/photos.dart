@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as im;
 
 import 'l10n.dart';
@@ -345,20 +346,24 @@ class PhotoBook extends ChangeNotifier {
 /// off the Dart thread); only the small result is encoded as JPEG here.
 Future<(Uint8List, double)?> shrinkInBrowser(Uint8List raw) async {
   try {
+    // Not ImageDescriptor: on the web its width and height always throw, which
+    // sent every photo down the slow path below. This also lets the browser
+    // read what it can show itself, such as HEIC in Safari.
     final buffer = await ui.ImmutableBuffer.fromUint8List(raw);
-    final desc = await ui.ImageDescriptor.encoded(buffer);
-    final w = desc.width, h = desc.height;
-    final longest = math.max(w, h);
-    final scale = longest > PhotoBook.maxEdge ? PhotoBook.maxEdge / longest : 1.0;
-    final codec = await desc.instantiateCodec(
-        targetWidth: (w * scale).round(), targetHeight: (h * scale).round());
+    final codec = await ui.instantiateImageCodecWithSize(buffer,
+        getTargetSize: (w, h) {
+      final longest = math.max(w, h);
+      if (longest <= PhotoBook.maxEdge) return ui.TargetImageSize(width: w, height: h);
+      final scale = PhotoBook.maxEdge / longest;
+      return ui.TargetImageSize(
+          width: math.max(1, (w * scale).round()),
+          height: math.max(1, (h * scale).round()));
+    });
     final image = (await codec.getNextFrame()).image;
     final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
     final (iw, ih) = (image.width, image.height);
     image.dispose();
     codec.dispose();
-    desc.dispose();
-    buffer.dispose();
     if (data == null) return null;
     final img = im.Image.fromBytes(
         width: iw,
@@ -370,6 +375,18 @@ Future<(Uint8List, double)?> shrinkInBrowser(Uint8List raw) async {
   } catch (_) {
     return shrink(raw); // a format the browser can't read: the slow way
   }
+}
+
+const _pictureChannel = MethodChannel('org.nfa04.calendar/picture');
+
+/// [shrink] for what the Mac file dialog hands over but Dart can't read,
+/// such as HEIC photos from an iPhone: macOS turns it into an upright JPEG.
+/// Null anywhere else, or if macOS can't read it either.
+Future<(Uint8List, double)?> shrinkOnMac(Uint8List raw) async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) return null;
+  final jpeg = await _pictureChannel.invokeMethod<Uint8List>(
+      'toJpeg', {'bytes': raw, 'maxEdge': PhotoBook.maxEdge});
+  return jpeg == null ? null : compute(shrink, jpeg);
 }
 
 /// Lets the user choose a picture and returns it shrunk (JPEG and aspect),
@@ -389,7 +406,9 @@ Future<(Uint8List, double)?> pickPicture(BuildContext context) async {
     final raw = await picked.first.readAsBytes();
     // A browser has no second thread for compute(): the page would freeze
     // while a big photo is decoded in Dart, so it decodes it itself.
-    final small = kIsWeb ? await shrinkInBrowser(raw) : await compute(shrink, raw);
+    final small = kIsWeb
+        ? await shrinkInBrowser(raw)
+        : await compute(shrink, raw) ?? await shrinkOnMac(raw);
     if (small == null) throw 'not an image';
     return small;
   } catch (e) {

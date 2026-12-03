@@ -35,3 +35,27 @@ jobs:
           flutter pub get
           flutter test
         working-directory: packages/pen_ink
+
+  # the app's own Swift on macOS (macos/RunnerTests): turning iPhone HEIC photos into JPEG
+  macos-native:
+    name: macOS native tests
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cocoapods
+          key: pods-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: pods-${{ runner.os }}-
+      # writes the Flutter settings and pods Xcode needs, without building the app
+      - run: flutter build macos --debug --config-only
+      - run: xcodebuild test -workspace macos/Runner.xcworkspace -scheme Runner -configuration Debug -destination 'platform=macOS' | tail -n 60; exit ${PIPESTATUS[0]}
+        shell: bash
