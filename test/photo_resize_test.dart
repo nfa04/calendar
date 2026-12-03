@@ -73,4 +73,57 @@ void main() {
     });
     await tester.pump();
   });
+
+  testWidgets('the handle works where the photo sticks out of its day',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final book = PhotoBook.instance;
+    late String id;
+    late PlannerStore store;
+    await tester.runAsync(() async {
+      final dir = Directory.systemTemp.createTempSync('photo_edge');
+      addTearDown(() => deleteTempDir(dir));
+      store = await PlannerStore.open(path: '${dir.path}/p.db');
+      await book.attach(store);
+      final img = im.Image(width: 300, height: 200);
+      await book.add('edge', Uint8List.fromList(im.encodeJpg(img)), 1.5);
+      id = book.on('edge').single.id;
+    });
+    // Near the day's bottom-right corner: its own corner is past the edge.
+    book.adjust(id, (c) => c.copyWith(x: 0.95, y: 0.9, width: 0.3, rotation: 0));
+
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(width: 600, height: 400, child: SectionPhotos(section: 'edge')),
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    final day = tester.getRect(find.byType(SectionPhotos));
+    // Tapped where it is inside the day, away from its buttons.
+    await tester.tapAt(day.bottomRight - const Offset(50, 30));
+    await tester.pump();
+    expect(book.selected, id);
+
+    final handle = tester.getCenter(find.byIcon(Icons.open_in_full));
+    expect(day.contains(handle), isFalse, reason: 'the case being tested');
+    final before = book[id]!.width;
+    await tester.dragFrom(handle, const Offset(-40, -25));
+    await tester.pump();
+    expect(book[id]!.width, lessThan(before));
+
+    await tester.tap(find.byIcon(Icons.check));
+    await tester.pump();
+    expect(book.selected, isNull);
+
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100; i++) {
+        if ((await store.loadPhotoMeta())[id] == book[id]!.toJson()) break;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    });
+    await tester.pump();
+  });
 }

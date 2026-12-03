@@ -548,6 +548,19 @@ class _PhotoTileState extends State<_PhotoTile> {
 
   static const _selectColor = Color(0xFF3B82F6);
 
+  // The controls of the selected photo are drawn in the overlay, pinned to
+  // the photo through this link: a photo may stick out of its day, and a
+  // touch outside a widget's parent never reaches it, so a handle drawn in
+  // place there could not be dragged.
+  final _link = LayerLink();
+  final _portal = OverlayPortalController();
+
+  @override
+  void initState() {
+    super.initState();
+    _portal.show();
+  }
+
   // Fingers down on this photo, so they are let go of if it disappears.
   int _down = 0;
   // Where the first finger came down: a drag is only recognised once the
@@ -604,116 +617,156 @@ class _PhotoTileState extends State<_PhotoTile> {
       top: _yOf(p) * area.height - h / 2,
       width: w,
       height: h,
-      child: Listener(
-        onPointerDown: (e) {
-          if (_down == 0) _downAt = e.position;
-          book._onPhoto.add(e.pointer);
-          _finger(1);
-        },
-        onPointerUp: (_) => _finger(-1),
-        onPointerCancel: (_) => _finger(-1),
-        child: RawGestureDetector(
-          behavior: HitTestBehavior.opaque,
-          gestures: {
-            TapGestureRecognizer:
-                GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-                  TapGestureRecognizer.new,
-                  (r) => r.onTap = () {
-                    if (book.failed(p.id)) book.retry(p.id);
-                    book.select(selected ? null : p.id);
-                  },
-                ),
-            // A selected photo takes the finger from the page's scrolling and
-            // swiping as soon as it moves; an unselected one lets the page
-            // scroll past it.
-            if (selected)
-              _EagerScale: GestureRecognizerFactoryWithHandlers<_EagerScale>(
-                _EagerScale.new,
-                _setUpScale,
-              )
-            else
-              ScaleGestureRecognizer:
-                  GestureRecognizerFactoryWithHandlers<ScaleGestureRecognizer>(
-                    ScaleGestureRecognizer.new,
-                    _setUpScale,
-                  ),
+      child: OverlayPortal(
+        controller: _portal,
+        overlayChildBuilder: (context) =>
+            selected ? _overlayControls(context, w, h) : const SizedBox.shrink(),
+        child: Listener(
+          onPointerDown: (e) {
+            if (_down == 0) _downAt = e.position;
+            book._onPhoto.add(e.pointer);
+            _finger(1);
           },
-          child: Transform.rotate(
-            angle: p.rotation,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                // The print, glued flat: a thin tight shadow.
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFDFCF8),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.35),
-                          blurRadius: 2,
-                          offset: const Offset(0.5, 1),
-                        ),
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.1),
-                          blurRadius: 6,
-                          offset: const Offset(1, 2),
-                        ),
-                      ],
+          onPointerUp: (_) => _finger(-1),
+          onPointerCancel: (_) => _finger(-1),
+          child: RawGestureDetector(
+            behavior: HitTestBehavior.opaque,
+            gestures: {
+              TapGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                    TapGestureRecognizer.new,
+                    (r) => r.onTap = () {
+                      if (book.failed(p.id)) book.retry(p.id);
+                      book.select(selected ? null : p.id);
+                    },
+                  ),
+              // A selected photo takes the finger from the page's scrolling and
+              // swiping as soon as it moves; an unselected one lets the page
+              // scroll past it.
+              if (selected)
+                _EagerScale: GestureRecognizerFactoryWithHandlers<_EagerScale>(
+                  _EagerScale.new,
+                  _setUpScale,
+                )
+              else
+                ScaleGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<ScaleGestureRecognizer>(
+                      ScaleGestureRecognizer.new,
+                      _setUpScale,
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(photoBorder),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          bytes == null
-                              ? ColoredBox(
-                                  color: Palette.rule,
-                                  child: book.failed(p.id)
-                                      ? const Center(child: Icon(Icons.refresh))
-                                      : null,
-                                )
-                              : Image.memory(
-                                  bytes,
-                                  fit: BoxFit.cover,
-                                  cacheWidth: (w * 2).round(),
-                                  gaplessPlayback: true,
-                                  errorBuilder: (_, _, _) => ColoredBox(
-                                    color: Palette.rule,
-                                    child: GestureDetector(
-                                      onTap: () => book.retry(p.id),
-                                      child: const Center(child: Icon(Icons.refresh)),
-                                    ),
-                                  ),
-                                ),
-                          // The sheen of glossy paper.
-                          const DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                stops: [0, 0.45, 1],
-                                colors: [
-                                  Color(0x33FFFFFF),
-                                  Color(0x00FFFFFF),
-                                  Color(0x1A000000),
-                                ],
-                              ),
-                            ),
+            },
+            child: Transform.rotate(
+              angle: p.rotation,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  // The print, glued flat: a thin tight shadow.
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFDFCF8),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.35),
+                            blurRadius: 2,
+                            offset: const Offset(0.5, 1),
+                          ),
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.1),
+                            blurRadius: 6,
+                            offset: const Offset(1, 2),
                           ),
                         ],
                       ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(photoBorder),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            bytes == null
+                                ? ColoredBox(
+                                    color: Palette.rule,
+                                    child: book.failed(p.id)
+                                        ? const Center(child: Icon(Icons.refresh))
+                                        : null,
+                                  )
+                                : Image.memory(
+                                    bytes,
+                                    fit: BoxFit.cover,
+                                    cacheWidth: (w * 2).round(),
+                                    gaplessPlayback: true,
+                                    errorBuilder: (_, _, _) => ColoredBox(
+                                      color: Palette.rule,
+                                      child: GestureDetector(
+                                        onTap: () => book.retry(p.id),
+                                        child: const Center(child: Icon(Icons.refresh)),
+                                      ),
+                                    ),
+                                  ),
+                            // The sheen of glossy paper.
+                            const DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  stops: [0, 0.45, 1],
+                                  colors: [
+                                    Color(0x33FFFFFF),
+                                    Color(0x00FFFFFF),
+                                    Color(0x1A000000),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-                if (selected) ..._controls(context, w),
-              ],
+                  // Where the controls in the overlay are pinned.
+                  Positioned.fill(child: CompositedTransformTarget(link: _link)),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+
+  /// [_controls] in the overlay, over the photo, turned with it.
+  Widget _overlayControls(BuildContext context, double w, double h) => Align(
+    alignment: Alignment.topLeft,
+    child: CompositedTransformFollower(
+      link: _link,
+      showWhenUnlinked: false,
+      child: Listener(
+        // Not added to PhotoBook._onPhoto: these touches never reach
+        // PhotoDeselect, which would take it out again.
+        onPointerDown: (e) {
+          if (_down == 0) _downAt = e.position;
+          _finger(1);
+        },
+        onPointerUp: (_) => _finger(-1),
+        onPointerCancel: (_) => _finger(-1),
+        // A drag that starts on a button still moves the photo, as it did
+        // when they were part of it (on a phone they cover much of it).
+        child: RawGestureDetector(
+          gestures: {
+            _EagerScale: GestureRecognizerFactoryWithHandlers<_EagerScale>(
+              _EagerScale.new,
+              _setUpScale,
+            ),
+          },
+          child: SizedBox(
+            width: w,
+            height: h,
+            child: Stack(clipBehavior: Clip.none, children: _controls(context, w)),
+          ),
+        ),
+      ),
+    ),
+  );
 
   /// Pinch to resize and turn, drag to move.
   void _setUpScale(ScaleGestureRecognizer r) {
@@ -821,6 +874,7 @@ class _PhotoTileState extends State<_PhotoTile> {
       // can swallow it on a touch screen; the touch area is thumb-sized.
       Positioned(
         // Kept inside the photo: a touch outside its box never reaches it.
+        // (In the overlay, so the part of the photo outside its day counts.)
         right: 0,
         bottom: 0,
         child: Tooltip(
