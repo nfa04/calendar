@@ -16,10 +16,12 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final book = PhotoBook.instance;
     late String id;
+    late PlannerStore store;
     await tester.runAsync(() async {
       final dir = Directory.systemTemp.createTempSync('photo_resize');
       addTearDown(() => deleteTempDir(dir));
-      await book.attach(await PlannerStore.open(path: '${dir.path}/p.db'));
+      store = await PlannerStore.open(path: '${dir.path}/p.db');
+      await book.attach(store);
       final img = im.Image(width: 300, height: 200);
       await book.add('d', Uint8List.fromList(im.encodeJpg(img)), 1.5);
       id = book.on('d').single.id;
@@ -60,6 +62,15 @@ void main() {
     await tester.pump();
     expect(book.selected, isNull);
     expect(find.byIcon(Icons.open_in_full), findsNothing);
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+
+    // Each resize is written in the background; the test ends only once the
+    // last one is on disk (much slower on the Windows CI runner).
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100; i++) {
+        if ((await store.loadPhotoMeta())[id] == book[id]!.toJson()) break;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    });
+    await tester.pump();
   });
 }

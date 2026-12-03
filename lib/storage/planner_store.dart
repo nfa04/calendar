@@ -40,7 +40,7 @@ class PlannerStore {
   final Database _db;
 
   static const _inkTable =
-      'CREATE TABLE ink (key TEXT PRIMARY KEY, data BLOB NOT NULL)';
+      'CREATE TABLE IF NOT EXISTS ink (key TEXT PRIMARY KEY, data BLOB NOT NULL)';
 
   static Future<PlannerStore> open({String? path}) async {
     if (path != null) {
@@ -75,9 +75,9 @@ class PlannerStore {
       version: 6,
       onCreate: (db, _) async {
         await db.execute(
-            'CREATE TABLE notes (key TEXT PRIMARY KEY, text TEXT NOT NULL)');
+            'CREATE TABLE IF NOT EXISTS notes (key TEXT PRIMARY KEY, text TEXT NOT NULL)');
         await db.execute(
-            'CREATE TABLE day_colors (key TEXT PRIMARY KEY, color INTEGER NOT NULL)');
+            'CREATE TABLE IF NOT EXISTS day_colors (key TEXT PRIMARY KEY, color INTEGER NOT NULL)');
         await db.execute(_inkTable);
         for (final t in _v3Tables) {
           await db.execute(t);
@@ -115,19 +115,19 @@ class PlannerStore {
   /// planner still shows them without a connection, and the changes made
   /// meanwhile, waiting to be sent. [source] is the account kind.
   static const _v5Tables = [
-    'CREATE TABLE event_cache (source TEXT NOT NULL, start INTEGER NOT NULL, '
+    'CREATE TABLE IF NOT EXISTS event_cache (source TEXT NOT NULL, start INTEGER NOT NULL, '
         '"end" INTEGER NOT NULL, json TEXT NOT NULL)',
-    'CREATE INDEX event_cache_range ON event_cache (source, start)',
-    'CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'CREATE INDEX IF NOT EXISTS event_cache_range ON event_cache (source, start)',
+    'CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
         'source TEXT NOT NULL, json TEXT NOT NULL)',
   ];
 
   /// Calendar changes that reached the server but that no read has brought
   /// back yet (`sent`), and waiting changes the server refused (`failed`).
   static const _v6Tables = [
-    'CREATE TABLE sent (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'CREATE TABLE IF NOT EXISTS sent (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
         'source TEXT NOT NULL, json TEXT NOT NULL)',
-    'CREATE TABLE failed (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
+    'CREATE TABLE IF NOT EXISTS failed (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
         'source TEXT NOT NULL, json TEXT NOT NULL)',
   ];
 
@@ -217,7 +217,7 @@ class PlannerStore {
 
   /// The picture chosen for a week or a month (which photo, as JSON).
   static const _themeTable =
-      'CREATE TABLE themes (key TEXT PRIMARY KEY, meta TEXT NOT NULL)';
+      'CREATE TABLE IF NOT EXISTS themes (key TEXT PRIMARY KEY, meta TEXT NOT NULL)';
 
   Future<Map<String, String>> loadThemes() async => {
         for (final r in await _db.query('themes'))
@@ -236,10 +236,10 @@ class PlannerStore {
   /// Photos (placement as JSON, picture apart so moving one is cheap),
   /// notes pages, and the bookkeeping of what has been synchronised.
   static const _v3Tables = [
-    'CREATE TABLE photos (id TEXT PRIMARY KEY, meta TEXT NOT NULL)',
-    'CREATE TABLE photo_data (id TEXT PRIMARY KEY, data BLOB NOT NULL)',
-    'CREATE TABLE note_pages (id TEXT PRIMARY KEY, meta TEXT NOT NULL)',
-    'CREATE TABLE sync_meta (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, '
+    'CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, meta TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS photo_data (id TEXT PRIMARY KEY, data BLOB NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS note_pages (id TEXT PRIMARY KEY, meta TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS sync_meta (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, '
         'dirty INTEGER NOT NULL, remote_version TEXT)',
   ];
 
