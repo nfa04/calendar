@@ -129,6 +129,17 @@ void main() {
   Finder shown(String title) => find.byWidgetPredicate(
       (w) => w is RichText && w.text.toPlainText().contains(title));
 
+  /// Waits, in real time only (the app's clock doesn't move), until [f]
+  /// finds something: what is shown can wait on the database on disk, whose
+  /// speed varies a lot (the Windows CI runner). Gives up after 10 s and
+  /// leaves the check after it to fail.
+  Future<void> until(WidgetTester t, Finder f) async {
+    for (var i = 0; i < 200 && f.evaluate().isEmpty; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await t.pump();
+    }
+  }
+
   Future<void> settle(WidgetTester t, {Duration wait = Duration.zero}) async {
     // Real time for the database on disk; SQLite writes are much slower on
     // the Windows CI runner, so a page wasn't read back yet when checked.
@@ -251,8 +262,10 @@ void main() {
       google.events.add(_gev('p1', 'Made on the phone', at(weeks, 0, 9), at(weeks, 0, 10)));
       await open(tester);
       if (otherWeek) await nextWeek(tester);
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget, reason: 'worked at first');
       await addOnTuesday(tester, 'Old Mac event');
+      await until(tester, shown('Old Mac event'));
       expect(shown('Old Mac event'), findsOneWidget);
 
       // --- the gap ---
@@ -292,9 +305,12 @@ void main() {
         expect(google.refreshes, greaterThan(refreshesBefore),
             reason: 'Google saw the token being renewed');
       }
+      await until(tester, shown('Old Mac event'));
       expect(shown('Old Mac event'), findsOneWidget, reason: 'old event after the gap');
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget);
       if (phoneAdds && fault == null) {
+        await until(tester, shown('Phone, during the gap'));
         expect(shown('Phone, during the gap'), findsOneWidget);
       }
 
@@ -302,10 +318,14 @@ void main() {
       await settle(tester, wait: const Duration(seconds: 70));
       expect(google.inserted, ['Old Mac event', 'New Mac event'],
           reason: 'both reach Google, once');
+      await until(tester, shown('New Mac event'));
       expect(shown('New Mac event'), findsOneWidget, reason: 'new event stays');
+      await until(tester, shown('Old Mac event'));
       expect(shown('Old Mac event'), findsOneWidget);
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget);
       if (fault == 'refuse') {
+        await until(tester, find.textContaining('Calendar problem'));
         expect(find.textContaining('Calendar problem'), findsOneWidget,
             reason: 'she is told the Mac could not refresh');
       }
@@ -344,7 +364,9 @@ void main() {
       expect(shown('Phone overnight'), findsNothing);
       await wake(tester);
       expect(google.reads, greaterThan(r0), reason: 'resume reads again');
+      await until(tester, shown('Phone overnight'));
       expect(shown('Phone overnight'), findsOneWidget);
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget);
     });
 
@@ -355,6 +377,7 @@ void main() {
       await tester.pump(const Duration(minutes: 2));
       expect(shown('Phone later'), findsNothing);
       await settle(tester, wait: const Duration(minutes: 4));
+      await until(tester, shown('Phone later'));
       expect(shown('Phone later'), findsOneWidget);
     });
 
@@ -363,6 +386,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       google.events.add(_gev('p2', 'Phone later', at(0, 3, 11), at(0, 3, 12)));
       await settle(tester, wait: const Duration(minutes: 6));
+      await until(tester, shown('Phone later'));
       expect(shown('Phone later'), findsOneWidget);
     });
 
@@ -384,7 +408,9 @@ void main() {
         c.complete();
       }
       await settle(tester);
+      await until(tester, shown('Phone meanwhile'));
       expect(shown('Phone meanwhile'), findsOneWidget);
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget);
     });
 
@@ -407,6 +433,7 @@ void main() {
         c.complete();
       }
       await settle(tester);
+      await until(tester, shown('Phone meanwhile'));
       expect(shown('Phone meanwhile'), findsOneWidget, reason: 'newer answer shown');
       for (final c in older) {
         c.complete();
@@ -417,7 +444,9 @@ void main() {
     testWidgets('overlapping reads: the older answer arriving last does not win',
         (tester) async {
       await olderAnswerLast(tester);
+      await until(tester, shown('Phone meanwhile'));
       expect(shown('Phone meanwhile'), findsOneWidget, reason: 'still shown');
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget);
     });
 
@@ -427,9 +456,12 @@ void main() {
       google.refuseReads = true;
       await sleepMac(tester);
       await wake(tester);
+      await until(tester, find.textContaining('Calendar problem'));
       expect(find.textContaining('Calendar problem'), findsOneWidget);
+      await until(tester, shown('Phone meanwhile'));
       expect(shown('Phone meanwhile'), findsOneWidget,
           reason: 'saved copy still has the newer event');
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget);
     });
 
@@ -444,6 +476,7 @@ void main() {
       await sleepMac(tester);
       await tester.pump(const Duration(days: 1));
       await wake(tester);
+      await until(tester, shown('Made on the phone'));
       expect(shown('Made on the phone'), findsOneWidget);
     });
   });
