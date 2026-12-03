@@ -7,12 +7,14 @@ import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:image/image.dart' as im;
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<PlannerStore> _store() async {
   final dir = Directory.systemTemp.createTempSync('notebook_test');
-  addTearDown(() => dir.deleteSync(recursive: true));
+  addTearDown(() => deleteTempDir(dir));
   return PlannerStore.open(path: '${dir.path}/planner.db');
 }
 

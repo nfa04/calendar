@@ -14,6 +14,8 @@ import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:calendar_masha/theme_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:image/image.dart' as im;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -26,7 +28,7 @@ void main() {
       late CalendarApp app;
       await tester.runAsync(() async {
         final dir = await Directory.systemTemp.createTemp('theme_screen');
-        addTearDown(() => dir.delete(recursive: true));
+        addTearDown(() => deleteTempDir(dir));
         final store = await PlannerStore.open(path: '${dir.path}/p.db');
         final notes = Notes(store, {});
         await FontSettings.instance.load();

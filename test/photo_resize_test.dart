@@ -5,6 +5,8 @@ import 'package:calendar_masha/photos.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:image/image.dart' as im;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -16,7 +18,7 @@ void main() {
     late String id;
     await tester.runAsync(() async {
       final dir = Directory.systemTemp.createTempSync('photo_resize');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDir(dir));
       await book.attach(await PlannerStore.open(path: '${dir.path}/p.db'));
       final img = im.Image(width: 300, height: 200);
       await book.add('d', Uint8List.fromList(im.encodeJpg(img)), 1.5);

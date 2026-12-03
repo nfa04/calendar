@@ -8,6 +8,8 @@ import 'package:calendar_masha/sync/caldav_sync_backend.dart';
 import 'package:calendar_masha/sync/sync_backend.dart';
 import 'package:calendar_masha/sync/sync_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -143,7 +145,7 @@ class _Device {
         url: 'https://x.org/dav/', username: 'u', password: 'p'));
     // Each device needs a database of its own.
     final dir = Directory.systemTemp.createTempSync('sync_test');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDir(dir));
     final store = await PlannerStore.open(path: '${dir.path}/planner.db');
     final notes = _Notes();
     engine ??= SyncEngine();

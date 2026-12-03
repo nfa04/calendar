@@ -130,8 +130,11 @@ void main() {
       (w) => w is RichText && w.text.toPlainText().contains(title));
 
   Future<void> settle(WidgetTester t, {Duration wait = Duration.zero}) async {
+    // Real time for the database on disk; SQLite writes are much slower on
+    // the Windows CI runner, so a page wasn't read back yet when checked.
+    final real = Duration(milliseconds: Platform.isWindows ? 100 : 20);
     for (var i = 0; i < 15; i++) {
-      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.runAsync(() => Future<void>.delayed(real));
       await t.pump(i == 0 ? wait : const Duration(milliseconds: 100));
     }
   }

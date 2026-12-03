@@ -15,12 +15,14 @@ import 'package:calendar_masha/sync/save_guard.dart';
 import 'package:calendar_masha/sync/sync_backend.dart';
 import 'package:calendar_masha/sync/sync_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:pen_ink/pen_ink.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<PlannerStore> _store() async {
   final dir = Directory.systemTemp.createTempSync('notes_safety');
-  addTearDown(() => dir.deleteSync(recursive: true));
+  addTearDown(() => deleteTempDir(dir));
   return PlannerStore.open(path: '${dir.path}/planner.db');
 }
 

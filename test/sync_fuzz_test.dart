@@ -14,6 +14,8 @@ import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:calendar_masha/sync/sync_backend.dart';
 import 'package:calendar_masha/sync/sync_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// A server that keeps a version per item and refuses a write that expected
@@ -115,7 +117,7 @@ Future<void> _run(int seed, {required bool deletes}) async {
       clock: () => 1800000000000 + skew + (++tick),
     );
     final dir = Directory.systemTemp.createTempSync('sync_fuzz');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDir(dir));
     final store = await PlannerStore.open(path: '${dir.path}/planner.db');
     final notes = _Notes();
     await engine.attach(store, [notes]);

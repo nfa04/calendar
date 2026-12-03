@@ -10,6 +10,8 @@ import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:calendar_masha/theme_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -26,7 +28,7 @@ void main() {
       late Notes notes;
       await tester.runAsync(() async {
         final dir = await Directory.systemTemp.createTemp('notes_pages');
-        addTearDown(() => dir.delete(recursive: true));
+        addTearDown(() => deleteTempDir(dir));
         final store = await PlannerStore.open(path: '${dir.path}/p.db');
         notes = Notes(store, {});
         await FontSettings.instance.load();
@@ -91,7 +93,7 @@ void exportTests() {
     late CalendarApp app;
     await tester.runAsync(() async {
       final dir = await Directory.systemTemp.createTemp('export');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => deleteTempDir(dir));
       final store = await PlannerStore.open(path: '${dir.path}/p.db');
       await FontSettings.instance.load();
       await ThemeSettings.instance.load();

@@ -8,6 +8,8 @@ import 'package:calendar_masha/photos.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:image/image.dart' as im;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -25,7 +27,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await tester.runAsync(() async {
       final dir = Directory.systemTemp.createTempSync('themes');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      addTearDown(() => deleteTempDir(dir));
       final store = await PlannerStore.open(path: '${dir.path}/t.db');
       await PhotoBook.instance.attach(store);
       await ThemeBook.instance.attach(store);

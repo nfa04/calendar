@@ -6,6 +6,8 @@ import 'package:calendar_masha/calendar/offline_calendar.dart';
 import 'package:calendar_masha/problems.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'support/temp_dir.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// An online calendar whose connection can be cut.
@@ -159,7 +161,7 @@ void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     final dir = Directory.systemTemp.createTempSync('offline_cal');
-    addTearDown(() => dir.deleteSync(recursive: true));
+    addTearDown(() => deleteTempDir(dir));
     store = await PlannerStore.open(path: '${dir.path}/planner.db');
     CalendarOutbox.instance.attach(store);
     CalendarOutbox.instance.queued.value = 0;
