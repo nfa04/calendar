@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:calendar_masha/photos.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -117,6 +118,61 @@ void main() {
     await tester.tap(find.byIcon(Icons.check));
     await tester.pump();
     expect(book.selected, isNull);
+
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100; i++) {
+        if ((await store.loadPhotoMeta())[id] == book[id]!.toJson()) break;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    });
+    await tester.pump();
+  });
+
+  testWidgets('with a mouse, the tooltips of the controls show and Done works',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final book = PhotoBook.instance;
+    late String id;
+    late PlannerStore store;
+    await tester.runAsync(() async {
+      final dir = Directory.systemTemp.createTempSync('photo_mouse');
+      addTearDown(() => deleteTempDir(dir));
+      store = await PlannerStore.open(path: '${dir.path}/p.db');
+      await book.attach(store);
+      final img = im.Image(width: 300, height: 200);
+      await book.add('mouse', Uint8List.fromList(im.encodeJpg(img)), 1.5);
+      id = book.on('mouse').single.id;
+    });
+    // Turned a little and as big as it goes, as when it was first seen.
+    book.adjust(id, (c) => c.copyWith(x: 0.5, y: 0.5, width: 0.9, rotation: 0.2));
+
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(width: 600, height: 400, child: SectionPhotos(section: 'mouse')),
+        ),
+      ),
+    ));
+    book.select(id);
+    await tester.pumpAndSettle();
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    for (final (icon, tip) in [
+      (Icons.open_in_full, 'Drag to resize'),
+      (Icons.check, 'Done'),
+    ]) {
+      await mouse.moveTo(tester.getCenter(find.byIcon(icon)));
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text(tip), findsOneWidget, reason: 'tooltip of $icon');
+    }
+    final done = tester.getCenter(find.byIcon(Icons.check));
+    await mouse.down(done);
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(book.selected, isNull);
+    expect(find.byIcon(Icons.open_in_full), findsNothing);
 
     await tester.runAsync(() async {
       for (var i = 0; i < 100; i++) {

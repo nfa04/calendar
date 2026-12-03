@@ -548,11 +548,10 @@ class _PhotoTileState extends State<_PhotoTile> {
 
   static const _selectColor = Color(0xFF3B82F6);
 
-  // The controls of the selected photo are drawn in the overlay, pinned to
-  // the photo through this link: a photo may stick out of its day, and a
-  // touch outside a widget's parent never reaches it, so a handle drawn in
-  // place there could not be dragged.
-  final _link = LayerLink();
+  // The controls of the selected photo are drawn in the overlay, over the
+  // photo: a photo may stick out of its day, and a touch outside a widget's
+  // parent never reaches it, so a handle drawn in place there could not be
+  // dragged.
   final _portal = OverlayPortalController();
 
   @override
@@ -617,10 +616,13 @@ class _PhotoTileState extends State<_PhotoTile> {
       top: _yOf(p) * area.height - h / 2,
       width: w,
       height: h,
-      child: OverlayPortal(
+      // Not a CompositedTransformFollower: a tooltip of the controls can't
+      // tell where it is through one (an assertion on desktop, on hover).
+      child: OverlayPortal.overlayChildLayoutBuilder(
         controller: _portal,
-        overlayChildBuilder: (context) =>
-            selected ? _overlayControls(context, w, h) : const SizedBox.shrink(),
+        overlayChildBuilder: (context, info) => selected
+            ? _overlayControls(context, info.childPaintTransform, w, h)
+            : const SizedBox.shrink(),
         child: Listener(
           onPointerDown: (e) {
             if (_down == 0) _downAt = e.position;
@@ -723,8 +725,6 @@ class _PhotoTileState extends State<_PhotoTile> {
                       ),
                     ),
                   ),
-                  // Where the controls in the overlay are pinned.
-                  Positioned.fill(child: CompositedTransformTarget(link: _link)),
                 ],
               ),
             ),
@@ -734,38 +734,58 @@ class _PhotoTileState extends State<_PhotoTile> {
     );
   }
 
-  /// [_controls] in the overlay, over the photo, turned with it.
-  Widget _overlayControls(BuildContext context, double w, double h) => Align(
-    alignment: Alignment.topLeft,
-    child: CompositedTransformFollower(
-      link: _link,
-      showWhenUnlinked: false,
-      child: Listener(
-        // Not added to PhotoBook._onPhoto: these touches never reach
-        // PhotoDeselect, which would take it out again.
-        onPointerDown: (e) {
-          if (_down == 0) _downAt = e.position;
-          _finger(1);
-        },
-        onPointerUp: (_) => _finger(-1),
-        onPointerCancel: (_) => _finger(-1),
-        // A drag that starts on a button still moves the photo, as it did
-        // when they were part of it (on a phone they cover much of it).
-        child: RawGestureDetector(
-          gestures: {
-            _EagerScale: GestureRecognizerFactoryWithHandlers<_EagerScale>(
-              _EagerScale.new,
-              _setUpScale,
+  /// [_controls] in the overlay, over the photo, turned with it. [onPage] is
+  /// where the photo (unturned) is in the overlay; Flutter works it out again
+  /// every frame, so the controls follow the page when it scrolls.
+  Widget _overlayControls(
+    BuildContext context,
+    Matrix4 onPage,
+    double w,
+    double h,
+  ) => Stack(
+    children: [
+      Positioned(
+        left: 0,
+        top: 0,
+        width: w,
+        height: h,
+        child: Transform(
+          transform: onPage,
+          child: Transform.rotate(
+            angle: widget.placement.rotation,
+            child: Listener(
+              // Not added to PhotoBook._onPhoto: these touches never reach
+              // PhotoDeselect, which would take it out again.
+              onPointerDown: (e) {
+                if (_down == 0) _downAt = e.position;
+                _finger(1);
+              },
+              onPointerUp: (_) => _finger(-1),
+              onPointerCancel: (_) => _finger(-1),
+              // A drag that starts on a button still moves the photo, as it
+              // did when they were part of it (on a phone they cover much of
+              // it).
+              child: RawGestureDetector(
+                gestures: {
+                  _EagerScale: GestureRecognizerFactoryWithHandlers<_EagerScale>(
+                    _EagerScale.new,
+                    _setUpScale,
+                  ),
+                },
+                child: SizedBox(
+                  width: w,
+                  height: h,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: _controls(context, w),
+                  ),
+                ),
+              ),
             ),
-          },
-          child: SizedBox(
-            width: w,
-            height: h,
-            child: Stack(clipBehavior: Clip.none, children: _controls(context, w)),
           ),
         ),
       ),
-    ),
+    ],
   );
 
   /// Pinch to resize and turn, drag to move.

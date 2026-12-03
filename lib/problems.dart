@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 /// A button on a [Problem] besides its main one.
 @immutable
@@ -112,18 +113,42 @@ class ProblemCenter extends ChangeNotifier {
     final old = _all[p.id];
     _all[p.id] = p._at(old?.since ?? now());
     if (kDebugMode) debugPrint('Problem [${p.source}] ${p.message} ${p.detail ?? ''}');
-    notifyListeners();
+    _changed();
   }
 
   /// The cause is gone.
   void clear(String id) {
-    if (_all.remove(id) != null) notifyListeners();
+    if (_all.remove(id) != null) _changed();
   }
 
   void clearSource(String source) {
     final before = _all.length;
     _all.removeWhere((_, p) => p.source == source);
-    if (_all.length != before) notifyListeners();
+    if (_all.length != before) _changed();
+  }
+
+  bool _waiting = false;
+
+  /// Tells the status line, after the frame if one is being built, laid out
+  /// or painted: an error caught there (reported through [report]) would
+  /// otherwise rebuild it mid-frame and add "Build scheduled during frame".
+  void _changed() {
+    if (!_midFrame) return notifyListeners();
+    if (_waiting) return;
+    _waiting = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _waiting = false;
+      notifyListeners();
+    });
+  }
+
+  static bool get _midFrame {
+    try {
+      return SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks;
+    } on FlutterError {
+      return false; // no Flutter binding (plain Dart tests)
+    }
   }
 
   /// She closed it.
