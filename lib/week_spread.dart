@@ -2190,7 +2190,9 @@ class _BookFrame extends StatelessWidget {
     final textured = EffectsSettings.instance.paperTexture;
     final edges = EffectsSettings.instance.pageEdges;
     final watermark = art != null && art.style == ThemeStyle.watermark;
-    final inner = !textured && !edges && !watermark
+    final look = Palette.look;
+    final corners = look != null && look.corners && !Palette.dark;
+    final inner = !textured && !edges && !watermark && !corners
         ? body
         : Stack(
             fit: StackFit.passthrough,
@@ -2205,6 +2207,12 @@ class _BookFrame extends StatelessWidget {
                   ),
                 ),
               body,
+              if (corners)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(painter: CornerArtPainter(look)),
+                  ),
+                ),
               if (textured)
                 Positioned.fill(
                   child: IgnorePointer(

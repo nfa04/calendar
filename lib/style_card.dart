@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'export/export_style.dart';
+import 'page_decor.dart';
 import 'l10n.dart';
 
 /// A small drawing of a page in one style, to pick it by.
@@ -73,6 +74,12 @@ class StylePreview extends CustomPainter {
     final tape = look.tape;
     final accent = look.accent;
     final sprig = look.sprig;
+    if (look.corners) {
+      for (final d in christmasCorners(size, scale: 0.4)) {
+        canvas.drawPath(Path()..addPolygon(d.points, true),
+            Paint()..color = d.color.withValues(alpha: d.alpha));
+      }
+    }
     for (var i = 0; i < 3; i++) {
       final top = pad + i * 22.0;
       if (wash != null) {

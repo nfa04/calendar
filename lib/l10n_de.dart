@@ -234,6 +234,7 @@ const deStrings = <String, String>{
   'Ink saver': 'Tintensparer',
   'Journal': 'Tagebuch',
   'Botanical': 'Botanisch',
+  'Christmas': 'Weihnachten',
   'Editorial': 'Redaktionell',
   'This week': 'Diese Woche',
   'The month overview, then each of its weeks':

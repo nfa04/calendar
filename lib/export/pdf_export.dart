@@ -14,6 +14,7 @@ import '../notes_book.dart';
 import '../page_themes.dart' show themeStripHeight, themeStripInset;
 import '../photos.dart';
 import 'export_style.dart';
+import '../page_decor.dart';
 
 /// Everything a printout needs, looked up by the exporter as it goes.
 class ExportSource {
@@ -136,6 +137,11 @@ class NotebookPdf {
     if (_look.border) {
       cv.rect(Rect.fromLTWH(0, 0, _w, page.height),
           stroke: _rule, radius: 6, strokeWidth: 1);
+    }
+    if (_look.corners) {
+      for (final d in christmasCorners(Size(_w, page.height))) {
+        cv.polygon(d.points, d.color, d.alpha);
+      }
     }
     if (_look.spine) {
       cv.line(Offset(page.width + 0.5, 0), Offset(page.width + 0.5, page.height), _rule, 1);
@@ -305,6 +311,11 @@ class NotebookPdf {
     final tape = _look.tape;
     if (tape != null && date != null) {
       _tape(cv, Offset(inner.right - 46, inner.top + 6), tape[date.weekday - 1]);
+    }
+    if (_look.corners) {
+      for (final d in headerBells(Offset(inner.right - 118, headY - 20))) {
+        cv.polygon(d.points, d.color, d.alpha);
+      }
     }
     final sprig = _look.sprig;
     if (sprig != null) _sprig(cv, Offset(inner.right - 70, headY - 7), sprig);

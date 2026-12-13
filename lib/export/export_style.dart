@@ -26,6 +26,7 @@ class ExportLook {
     this.tape,
     this.sprig,
     this.bigNumber = false,
+    this.corners = false,
   });
 
   /// Paper colour, or null for plain white (nothing is painted).
@@ -66,6 +67,9 @@ class ExportLook {
 
   /// A huge faint week number behind a week.
   final bool bigNumber;
+
+  /// Mistletoe in the corners of the pages, and bells in the top ones.
+  final bool corners;
 }
 
 /// The styles offered when exporting.
@@ -133,6 +137,15 @@ enum ExportStyle {
       Color(0xFFA9AEE0),
       Color(0xFFCDA6DA),
     ],
+  )),
+  christmas('Christmas', ExportLook(
+    paper: Color(0xFFFBF6EC),
+    ink: Color(0xFF2A3A2E),
+    muted: Color(0xFF7E8A7F),
+    rule: Color(0xFFE2D9C8),
+    accent: Color(0xFFB3342F),
+    sprig: Color(0xFF2E6B45),
+    corners: true,
   )),
   inkSaver('Ink saver', ExportLook(
     ink: Color(0xFF000000),
