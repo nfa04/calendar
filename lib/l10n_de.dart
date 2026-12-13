@@ -320,6 +320,12 @@ const deStrings = <String, String>{
       'Noch kein Kalender verbunden. Du kannst einen in den Einstellungen unter «Konten» verbinden.',
   'The event was copied to the other calendar, but could not be removed from the old one (it is now in both): {error}':
       'Der Termin wurde in den anderen Kalender kopiert, liess sich aber im alten nicht entfernen (er ist jetzt in beiden): {error}',
+  'This event has guests, and moving it would send them a new invitation. Switch invitations off in Settings to move it anyway.':
+      'Dieser Termin hat Gäste, und beim Verschieben bekämen sie eine neue Einladung. Schalte die Einladungen in den Einstellungen aus, um ihn trotzdem zu verschieben.',
+  'Move to {name}?': 'In «{name}» verschieben?',
+  'The event is copied there and removed here. Anything this app does not show, such as attachments or video-call links, is not carried over.':
+      'Der Termin wird dort angelegt und hier entfernt. Was die App nicht anzeigt, etwa Anhänge oder Videoanruf-Links, wird nicht übernommen.',
+  'Move': 'Verschieben',
   'Calendar access was not granted.':
       'Der Kalenderzugriff wurde nicht erlaubt.',
   'The event could not be read.': 'Der Termin konnte nicht gelesen werden.',

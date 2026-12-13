@@ -832,9 +832,12 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
         SnackBar(
           content: Text(tr('Could not change event: {error}', {'error': err})),
           duration: const Duration(seconds: 10),
-          action: SnackBarAction(
-              label: tr('Try again'),
-              onPressed: () => _applyEditShowingErrors(event, result)),
+          // After a half-done move the same edit would make a third copy.
+          action: err is MoveIncompleteException
+              ? null
+              : SnackBarAction(
+                  label: tr('Try again'),
+                  onPressed: () => _applyEditShowingErrors(event, result)),
         ),
       );
     }

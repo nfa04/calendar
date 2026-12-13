@@ -178,6 +178,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Other'));
     await tester.pumpAndSettle();
+    expect(find.text('Move to Other?'), findsOneWidget);
+    expect(cal.createdIn, isEmpty, reason: 'asked first');
+    await tester.tap(find.text('Move'));
+    await tester.pumpAndSettle();
     expect(field('Dentist'), findsOneWidget, reason: 'still editing');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();

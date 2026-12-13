@@ -166,6 +166,14 @@ class _EventComposerState extends State<_EventComposer> {
     }
   }
 
+  /// Asks before an existing event is moved to [to].
+  Future<bool> _confirmMove(CalendarInfo to) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (_) => _moveDialog(to.name),
+      ) ??
+      false;
+
   /// The time of this repeating event can't be changed in its calendar.
   void _explainLocked() {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -337,7 +345,10 @@ class _EventComposerState extends State<_EventComposer> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(tr('Could not change event: {error}', {'error': err})),
           duration: const Duration(seconds: 10),
-          action: SnackBarAction(label: tr('Try again'), onPressed: () => _apply(x)),
+          // After a half-done move the same edit would make a third copy.
+          action: err is MoveIncompleteException
+              ? null
+              : SnackBarAction(label: tr('Try again'), onPressed: () => _apply(x)),
         ));
       }
     } finally {
@@ -378,7 +389,17 @@ class _EventComposerState extends State<_EventComposer> {
                   _busy = false;
                   if (editing) _focus.requestFocus();
                 },
-                onSelected: (id) {
+                onSelected: (id) async {
+                  if (editing && id != _calendarId) {
+                    final c = _calendars.firstWhere((c) => c.id == id);
+                    final ok = await _confirmMove(c);
+                    if (!mounted) return;
+                    if (!ok) {
+                      _busy = false;
+                      _focus.requestFocus();
+                      return;
+                    }
+                  }
                   _busy = false;
                   setState(() => _calendarId = id);
                   if (editing) {
@@ -826,6 +847,22 @@ class _PeopleSheetState extends State<_PeopleSheet> {
   }
 }
 
+
+AlertDialog _moveDialog(String name) => AlertDialog(
+      title: Text(tr('Move to {name}?', {'name': name})),
+      content: Text(tr(
+          'The event is copied there and removed here. Anything this app does not show, such as attachments or video-call links, is not carried over.')),
+      actions: [
+        Builder(
+            builder: (c) => TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: Text(tr('Cancel')))),
+        Builder(
+            builder: (c) => FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: Text(tr('Move')))),
+      ],
+    );
 
 // --- Details -----------------------------------------------------------------
 
@@ -1442,7 +1479,16 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                     underline: const SizedBox.shrink(),
                     dropdownColor: _paperColor,
                     style: TextStyle(fontSize: 14, color: _inkColor),
-                    onChanged: (v) => setState(() => _calendarId = v),
+                    onChanged: (v) async {
+                      if (!_creating && v != null && v != _calendarId) {
+                        final ok = await showDialog<bool>(
+                            context: context,
+                            builder: (_) => _moveDialog(
+                                writable.firstWhere((c) => c.id == v).name));
+                        if (ok != true || !mounted) return;
+                      }
+                      setState(() => _calendarId = v);
+                    },
                     items: [
                       if (_creating)
                         DropdownMenuItem(value: null, child: Text(tr('default'))),

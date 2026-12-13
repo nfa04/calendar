@@ -237,6 +237,13 @@ class EventExtras {
 
 /// Thrown by providers/services for failures a UI should show to the user
 /// (no access, unsupported platform, ...).
+/// A move whose copy was made but whose old event could not be removed: the
+/// event is now in both calendars, so trying the same edit again would make
+/// a third.
+class MoveIncompleteException extends CalendarException {
+  const MoveIncompleteException(super.message);
+}
+
 class CalendarException implements Exception {
   const CalendarException(this._message,
       {this.offline = false, this.noConnection = false});

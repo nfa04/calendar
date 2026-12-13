@@ -115,22 +115,26 @@ void main() {
     expect(cal.deleted, isEmpty);
   });
 
-  test('guests are only written when invites are on', () async {
+  test('an event with guests is not moved while invitations are on', () async {
+    await CalendarService.instance.setSendInvites(true);
+    await expectLater(
+        CalendarService.instance.updateEvent(dentist, calendarId: 'b'),
+        throwsA(isA<CalendarException>()));
+    expect(cal.creates, isEmpty, reason: 'nothing half-done');
+    expect(cal.deleted, isEmpty);
+  });
+
+  test('with invitations off the guests are only in the description', () async {
     await CalendarService.instance.updateEvent(dentist, calendarId: 'b');
     expect(cal.creates.single.attendees, isEmpty);
-
-    cal = _Calendar([dentist]);
-    CalendarService.instance = CalendarService(cal);
-    await CalendarService.instance.setSendInvites(true);
-    await CalendarService.instance.updateEvent(dentist, calendarId: 'b');
-    expect(cal.creates.single.attendees.single.email, 'anna@example.com');
+    expect(cal.deleted, ['d']);
   });
 
   test('a failed removal says the event is now in both', () async {
     cal.failDelete = true;
     await expectLater(
         CalendarService.instance.updateEvent(dentist, calendarId: 'b'),
-        throwsA(isA<CalendarException>().having(
+        throwsA(isA<MoveIncompleteException>().having(
             (e) => e.message, 'message', contains('now in both'))));
     expect(cal.events.map((e) => e.calendarId), unorderedEquals(['a', 'b']));
   });

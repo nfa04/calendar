@@ -373,6 +373,13 @@ class CalendarService {
   }) async {
     final full = await loadDetails(event);
     final canInvite = _provider.canWriteAttendees && await sendInvites();
+    // Writing the copy would invite the guests anew and removing the
+    // original would cancel it for them.
+    final invited = attendees ?? full.attendees;
+    if (canInvite && invited.any((a) => !a.isNameOnly)) {
+      throw CalendarException(
+          'This event has guests, and moving it would send them a new invitation. Switch invitations off in Settings to move it anyway.');
+    }
     await createEvent(
       title: title ?? full.title,
       start: start ?? full.start,
@@ -382,10 +389,7 @@ class CalendarService {
       location: location ?? full.location,
       calendarId: calendarId,
       // Guests who are only named are already in the description.
-      attendees: attendees ??
-          (canInvite
-              ? full.attendees.where((a) => !a.isNameOnly).toList()
-              : const []),
+      attendees: attendees ?? const [],
       extras: (extras ?? const EventExtras()).over(EventExtras(
         reminders: full.extras.reminders,
         repeat: full.extras.repeat,
@@ -396,7 +400,7 @@ class CalendarService {
     try {
       await _provider.deleteEvent(event);
     } catch (e) {
-      throw CalendarException(tr(
+      throw MoveIncompleteException(tr(
           'The event was copied to the other calendar, but could not be removed from the old one (it is now in both): {error}',
           {'error': e}));
     } finally {
