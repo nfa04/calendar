@@ -18,6 +18,9 @@ class _Calendar implements CalendarProvider {
   final updates = <({String? title, DateTime? start, EventExtras? extras,
       List<Attendee>? attendees})>[];
 
+  bool twoCalendars = false;
+  final createdIn = <String?>[];
+
   @override
   bool get isAvailable => true;
   @override
@@ -29,6 +32,7 @@ class _Calendar implements CalendarProvider {
   @override
   Future<List<CalendarInfo>> listCalendars() async => [
     const CalendarInfo(id: 'c', name: 'Cal'),
+    if (twoCalendars) const CalendarInfo(id: 'd', name: 'Other'),
   ];
   @override
   Future<List<CalendarEvent>> listEvents(DateTime start, DateTime end) async =>
@@ -46,6 +50,7 @@ class _Calendar implements CalendarProvider {
     List<Attendee> attendees = const [],
     EventExtras extras = const EventExtras(),
   }) async {
+    createdIn.add(calendarId);
     creates.add((title: title, start: start, allDay: isAllDay, extras: extras));
     events.add(CalendarEvent(
         id: 'n${creates.length}', calendarId: 'c', title: title, start: start, end: end,
@@ -99,6 +104,7 @@ void main() {
       {Size size = const Size(2100, 3360),
       List<Attendee> people = const [],
       bool canChangeOccurrence = true,
+      bool twoCalendars = false,
       bool clock24 = true}) async {
     cal = _Calendar([
       CalendarEvent(
@@ -110,6 +116,7 @@ void main() {
           start: monday.add(const Duration(hours: 9)),
           end: monday.add(const Duration(hours: 10))),
     ]);
+    cal.twoCalendars = twoCalendars;
     CalendarService.instance = CalendarService(cal);
     // Tests run as an Android device, whose clock setting the app follows.
     tester.platformDispatcher.alwaysUse24HourFormatTestValue = clock24;
@@ -158,6 +165,24 @@ void main() {
     expect(cal.updates.single.start, isNull, reason: 'time unchanged');
     expect(field('Dentist, bring card'), findsNothing, reason: 'back to a plain line');
     expect(find.textContaining('Dentist, bring card'), findsOneWidget);
+  });
+
+  testWidgets('the colored chip on an edited line moves the event to another calendar',
+      (tester) async {
+    await open(tester, twoCalendars: true);
+    await tester.tap(find.textContaining('Dentist'));
+    await tester.pumpAndSettle();
+    // The other days' empty lines have a chip too: take the one on this line.
+    final line = find.ancestor(of: field('Dentist'), matching: find.byType(Row)).first;
+    await tester.tap(find.descendant(of: line, matching: find.byType(PopupMenuButton<String>)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Other'));
+    await tester.pumpAndSettle();
+    expect(field('Dentist'), findsOneWidget, reason: 'still editing');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(cal.createdIn, ['d']);
+    expect(cal.deleted, ['dentist']);
   });
 
   testWidgets('people are added in the details, not on the line', (tester) async {

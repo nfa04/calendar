@@ -92,9 +92,8 @@ class _EventComposerState extends State<_EventComposer> {
   void initState() {
     super.initState();
     final e = _event;
-    if (e == null) {
-      _loadCalendars();
-    } else if (!e.isAllDay) {
+    _loadCalendars();
+    if (e != null && !e.isAllDay) {
       _start = TimeOfDay.fromDateTime(e.start);
       _end = TimeOfDay.fromDateTime(e.end);
     }
@@ -130,9 +129,12 @@ class _EventComposerState extends State<_EventComposer> {
         // Read-only calendars (e.g. contact birthdays) are listed too, greyed
         // out, so the picker is visible and explains why they can't be chosen.
         _calendars = all;
-        _calendarId = writable.any((c) => c.id == saved) ? saved : null;
+        _calendarId = _event != null
+            ? _event!.calendarId
+            : writable.any((c) => c.id == saved) ? saved : null;
       });
     } catch (e) {
+      if (_event != null) return; // Nothing to choose: it stays where it is.
       // No list to choose from: the default is used, and she is told so.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -251,7 +253,18 @@ class _EventComposerState extends State<_EventComposer> {
       start: timeChanged ? d.start : null,
       end: timeChanged ? d.end : null,
       isAllDay: timeChanged ? d.isAllDay : null,
+      calendarId: _calendarId == o.calendarId ? null : _calendarId,
     );
+  }
+
+  /// Whether the event being edited can be moved to another calendar: not a
+  /// repeating one (the series would stay behind), nor one from a calendar
+  /// that can't be written to.
+  bool get _canMove {
+    final e = _event;
+    if (e == null || e.recurring) return false;
+    return _calendars.any((c) => c.id == e.calendarId && !c.readOnly) &&
+        _calendars.where((c) => !c.readOnly).length > 1;
   }
 
   /// Everything else about the event, in the details sheet.
@@ -352,15 +365,27 @@ class _EventComposerState extends State<_EventComposer> {
           // outside the field unfocuses it, which would hide the buttons
           // before the click lands; TextFieldTapRegion counts clicks on them
           // as "inside" the field.
-          if (!editing && _calendars.length > 1)
+          if (editing ? _canMove : _calendars.length > 1)
             TextFieldTapRegion(
               child: PopupMenuButton<String>(
                 tooltip: tr('Calendar: {name}', {'name': _chosen?.name ?? tr('default')}),
                 padding: EdgeInsets.zero,
                 color: _paperColor,
+                // Choosing from the menu takes the focus off the field, which
+                // must not end the editing.
+                onOpened: () => _busy = true,
+                onCanceled: () {
+                  _busy = false;
+                  if (editing) _focus.requestFocus();
+                },
                 onSelected: (id) {
+                  _busy = false;
                   setState(() => _calendarId = id);
-                  CalendarService.instance.setDefaultCalendarId(id);
+                  if (editing) {
+                    _focus.requestFocus();
+                  } else {
+                    CalendarService.instance.setDefaultCalendarId(id);
+                  }
                 },
                 itemBuilder: (_) => [
                   for (final c in _calendars)
