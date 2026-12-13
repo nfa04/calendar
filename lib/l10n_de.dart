@@ -318,6 +318,8 @@ const deStrings = <String, String>{
   // Errors
   'No calendar is connected yet. You can connect one in Settings, under Accounts.':
       'Noch kein Kalender verbunden. Du kannst einen in den Einstellungen unter «Konten» verbinden.',
+  'The event was copied to the other calendar, but could not be removed from the old one (it is now in both): {error}':
+      'Der Termin wurde in den anderen Kalender kopiert, liess sich aber im alten nicht entfernen (er ist jetzt in beiden): {error}',
   'Calendar access was not granted.':
       'Der Kalenderzugriff wurde nicht erlaubt.',
   'The event could not be read.': 'Der Termin konnte nicht gelesen werden.',

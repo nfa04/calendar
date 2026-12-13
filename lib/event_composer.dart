@@ -963,13 +963,10 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
         if (mounted) setState(() => _canInvite = v);
       });
     }
-    if (_creating) {
-      service.listCalendars().then((all) {
-        if (mounted) setState(() => _calendars = all);
-      }, onError: (_) {});
-    } else {
-      _loadDetails();
-    }
+    service.listCalendars().then((all) {
+      if (mounted) setState(() => _calendars = all);
+    }, onError: (_) {});
+    if (!_creating) _loadDetails();
   }
 
   /// Whether the reminders and repeat rule could not be loaded: they are
@@ -1161,6 +1158,7 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
           description: people.description,
           attendees: people.attendees,
           extras: extras.isEmpty ? null : extras,
+          calendarId: _calendarId == o.calendarId ? null : _calendarId,
         ));
   }
 
@@ -1406,7 +1404,10 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                           color: Theme.of(context).colorScheme.error)),
                 ),
               const Divider(height: 28),
-              if (_creating && writable.length > 1)
+              // A repeating event stays where it is: moving one occurrence
+              // can't take the series with it.
+              if ((_creating || (!_recurring && writable.any((c) => c.id == _d.calendarId))) &&
+                  writable.length > 1)
                 _labelled(
                   tr('Calendar'),
                   DropdownButton<String?>(
@@ -1418,7 +1419,8 @@ class _EventDetailsSheetState extends State<_EventDetailsSheet> {
                     style: TextStyle(fontSize: 14, color: _inkColor),
                     onChanged: (v) => setState(() => _calendarId = v),
                     items: [
-                      DropdownMenuItem(value: null, child: Text(tr('default'))),
+                      if (_creating)
+                        DropdownMenuItem(value: null, child: Text(tr('default'))),
                       for (final c in writable)
                         DropdownMenuItem(
                             value: c.id,

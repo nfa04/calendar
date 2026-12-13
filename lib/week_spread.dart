@@ -857,6 +857,7 @@ class _WeekPlannerScreenState extends State<WeekPlannerScreen>
               location: result.location,
               attendees: result.attendees,
               extras: result.extras,
+              calendarId: result.calendarId,
             ),
     );
     await _loadEvents();

@@ -327,8 +327,20 @@ class CalendarService {
     String? location,
     List<Attendee>? attendees,
     EventExtras? extras,
+    String? calendarId,
   }) async {
     await _requireAccess();
+    if (calendarId != null && calendarId != event.calendarId) {
+      return _move(event, calendarId,
+          title: title,
+          start: start,
+          end: end,
+          isAllDay: isAllDay,
+          description: description,
+          location: location,
+          attendees: attendees,
+          extras: extras);
+    }
     // With invites off, guests are never written to the event.
     if (!await sendInvites()) attendees = null;
     await _provider.updateEvent(event,
@@ -341,6 +353,55 @@ class CalendarService {
         attendees: attendees?.where((a) => !a.isNameOnly).toList(),
         extras: extras);
     onEventsChanged?.call();
+  }
+
+  /// Moves [event] to [calendarId] (with the given changes applied): no
+  /// backend can do that in place, so it is written to the new calendar and
+  /// then removed from the old one. A failure to remove the old one leaves a
+  /// copy in both, and says so.
+  Future<void> _move(
+    CalendarEvent event,
+    String calendarId, {
+    String? title,
+    DateTime? start,
+    DateTime? end,
+    bool? isAllDay,
+    String? description,
+    String? location,
+    List<Attendee>? attendees,
+    EventExtras? extras,
+  }) async {
+    final full = await loadDetails(event);
+    final canInvite = _provider.canWriteAttendees && await sendInvites();
+    await createEvent(
+      title: title ?? full.title,
+      start: start ?? full.start,
+      end: end ?? full.end,
+      isAllDay: isAllDay ?? full.isAllDay,
+      description: description ?? full.description,
+      location: location ?? full.location,
+      calendarId: calendarId,
+      // Guests who are only named are already in the description.
+      attendees: attendees ??
+          (canInvite
+              ? full.attendees.where((a) => !a.isNameOnly).toList()
+              : const []),
+      extras: (extras ?? const EventExtras()).over(EventExtras(
+        reminders: full.extras.reminders,
+        repeat: full.extras.repeat,
+        busy: full.extras.busy,
+        url: full.extras.url,
+      )),
+    );
+    try {
+      await _provider.deleteEvent(event);
+    } catch (e) {
+      throw CalendarException(tr(
+          'The event was copied to the other calendar, but could not be removed from the old one (it is now in both): {error}',
+          {'error': e}));
+    } finally {
+      onEventsChanged?.call();
+    }
   }
 
   /// [event] with its reminders, repeat rule and link. Throws when they
