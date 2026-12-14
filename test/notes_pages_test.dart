@@ -52,14 +52,23 @@ void main() {
       expect(find.text('Add a page'), findsOneWidget);
 
       // Database calls need real time, not the test clock.
-      Future<void> settle() async {
+      // The Windows CI runner's disk is slow and uneven, so a fixed wait
+      // sometimes looked before the page was saved: wait for [done] too, up
+      // to 10 s of real time.
+      Future<void> settle([bool Function()? done]) async {
         await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 200)));
+        for (var i = 0; i < 200 && done != null && !done(); i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 50)));
+          await tester.pump();
+        }
         await tester.pumpAndSettle();
       }
 
       await tester.tap(find.text('Dotted'));
-      await settle();
+      await settle(() =>
+          NotesBook.instance.pages.isNotEmpty && find.text('1').evaluate().isNotEmpty);
       expect(NotesBook.instance.pages.single.paper, Paper.dotted);
       expect(find.text('1'), findsOneWidget);
       // On a tablet the next page waits beside it; on a phone, one swipe on.
@@ -78,7 +87,7 @@ void main() {
       await tester.tap(find.text('Delete page'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
-      await settle();
+      await settle(() => NotesBook.instance.pages.isEmpty);
       expect(NotesBook.instance.pages, isEmpty);
       await tester.runAsync(notes.flush); // the page's text is cleared lazily
     });
