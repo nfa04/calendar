@@ -2,6 +2,9 @@
 // Keyed by the English source text. Informal "du" throughout.
 
 const deAppStrings = <String, String>{
+  'New: a Christmas page style. Find it in Settings.':
+      'Neu: ein Weihnachts-Seitenstil. Du findest ihn in den Einstellungen.',
+  'Try now': 'Jetzt ausprobieren',
   'Try again': 'Nochmals versuchen',
   'Your notes could not be saved. They are kept until saving works again.':
       'Deine Notizen konnten nicht gespeichert werden. Sie bleiben erhalten, bis das Speichern wieder klappt.',

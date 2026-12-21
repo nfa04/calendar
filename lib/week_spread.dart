@@ -81,10 +81,21 @@ class _LineScope extends InheritedWidget {
   bool updateShouldNotify(_LineScope old) => line != old.line;
 }
 
+/// The height factor that makes [fontSize] text take exactly [line] at the
+/// phone's own text size. A plain `line / fontSize` grows with that setting
+/// while the rules don't, so the text drifts off them line by line.
+double _lineFactor(BuildContext context, double line, double fontSize) =>
+    line / MediaQuery.textScalerOf(context).scale(fontSize);
+
+/// A caret as tall as [fontSize] letters at the phone's text size, never
+/// taller than the ruled line (a full-height one runs through the rule).
+double _caretHeight(BuildContext context, double fontSize, double line) =>
+    math.min(MediaQuery.textScalerOf(context).scale(fontSize) * 1.2, line);
+
 /// Strut that pins every text on a ruled line to the same baseline as the
 /// 16px note text, whatever its own font size, so rows sit on the rules.
-StrutStyle _lineStrut(double line) =>
-    StrutStyle(fontSize: 16, height: line / 16, forceStrutHeight: true);
+StrutStyle _lineStrut(BuildContext context, double line) => StrutStyle(
+    fontSize: 16, height: _lineFactor(context, line, 16), forceStrutHeight: true);
 
 /// Pastel palette for colouring individual days.
 const _pastelPalette = <(String, Color)>[
@@ -2191,7 +2202,7 @@ class _BookFrame extends StatelessWidget {
     final edges = EffectsSettings.instance.pageEdges;
     final watermark = art != null && art.style == ThemeStyle.watermark;
     final look = Palette.look;
-    final corners = look != null && look.corners && !Palette.dark;
+    final corners = look != null && look.corners;
     final inner = !textured && !edges && !watermark && !corners
         ? body
         : Stack(
@@ -2210,7 +2221,7 @@ class _BookFrame extends StatelessWidget {
               if (corners)
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: CustomPaint(painter: CornerArtPainter(look)),
+                    child: CustomPaint(painter: CornerArtPainter(look, dark: Palette.dark)),
                   ),
                 ),
               if (textured)
@@ -2361,17 +2372,18 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
 
   /// How many lines [text] takes when wrapped to [width], as the field will.
   int _noteLines(String text, double width) {
-    return _lineCache.putIfAbsent('${width.round()}|$text', () {
+    return _lineCache.putIfAbsent('${width.round()}|${MediaQuery.textScalerOf(context).scale(16)}|$text', () {
       if (_lineCache.length > 200) _lineCache.clear();
       final tp = TextPainter(
         text: TextSpan(
           text: text,
-          style: const TextStyle(fontSize: 16, height: _lineHeight / 16),
+          style: TextStyle(fontSize: 16, height: _lineFactor(context, _lineHeight, 16)),
         ),
         textDirection: TextDirection.ltr,
-        strutStyle: const StrutStyle(
+        textScaler: MediaQuery.textScalerOf(context),
+        strutStyle: StrutStyle(
           fontSize: 16,
-          height: _lineHeight / 16,
+          height: _lineFactor(context, _lineHeight, 16),
           forceStrutHeight: true,
         ),
       )..layout(maxWidth: math.max(40, width));
@@ -2767,14 +2779,17 @@ class _NoteFieldState extends State<_NoteField> {
         // The system's own handwriting-to-text would compete with the ink layer.
         stylusHandwritingEnabled: !InkSettings.instance.penOn,
         cursorColor: _accentColor,
+        // As tall as the letters, not the whole ruled line: a full-height
+        // caret runs through the rule under the text.
+        cursorHeight: _caretHeight(context, 16, line),
         style: TextStyle(
           fontSize: 16,
           color: _inkColor,
-          height: line / 16,
+          height: _lineFactor(context, line, 16),
         ),
         strutStyle: StrutStyle(
           fontSize: 16,
-          height: line / 16,
+          height: _lineFactor(context, line, 16),
           forceStrutHeight: true,
         ),
         decoration: const InputDecoration(
@@ -3302,7 +3317,7 @@ class _EventLineState extends State<_EventLine> {
                     time,
                     maxLines: 1,
                     softWrap: false,
-                    strutStyle: _lineStrut(line),
+                    strutStyle: _lineStrut(context, line),
                     style: TextStyle(fontSize: 12, color: _mutedColor),
                   ),
                 ),
@@ -3328,7 +3343,7 @@ class _EventLineState extends State<_EventLine> {
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  strutStyle: _lineStrut(line),
+                  strutStyle: _lineStrut(context, line),
                   style: TextStyle(fontSize: 14, color: _inkColor),
                 ),
               ),
@@ -3342,7 +3357,7 @@ class _EventLineState extends State<_EventLine> {
                     child: Text(
                       n > 0 ? '+$n' : '+',
                       textAlign: TextAlign.center,
-                      strutStyle: _lineStrut(line),
+                      strutStyle: _lineStrut(context, line),
                       style: TextStyle(fontSize: 12, color: _mutedColor),
                     ),
                   ),
@@ -3352,7 +3367,7 @@ class _EventLineState extends State<_EventLine> {
                 moreCount < 0
                     ? tr('Show less')
                     : tr('+{n} more', {'n': moreCount}),
-                strutStyle: _lineStrut(line),
+                strutStyle: _lineStrut(context, line),
                 style: TextStyle(fontSize: 12, color: _mutedColor),
               ),
           ],
@@ -3722,14 +3737,15 @@ class _MonthNotesState extends State<_MonthNotes> {
               maxLines: null,
               expands: true,
               cursorColor: _accentColor,
+              cursorHeight: _caretHeight(context, 16, _lineHeight),
               style: TextStyle(
                 fontSize: 16,
                 color: _inkColor,
-                height: _lineHeight / 16,
+                height: _lineFactor(context, _lineHeight, 16),
               ),
-              strutStyle: const StrutStyle(
+              strutStyle: StrutStyle(
                 fontSize: 16,
-                height: _lineHeight / 16,
+                height: _lineFactor(context, _lineHeight, 16),
                 forceStrutHeight: true,
               ),
               decoration: const InputDecoration(

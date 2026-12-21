@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'account_setup.dart';
 import 'calendar/accounts.dart';
@@ -20,6 +21,7 @@ import 'onboarding.dart';
 import 'page_themes.dart';
 import 'problems.dart';
 import 'reminders/reminders.dart';
+import 'settings_page.dart';
 import 'photos.dart';
 import 'storage/planner_store.dart';
 import 'sync/adapters.dart';
@@ -121,12 +123,36 @@ Future<void> _startApp(List<String> args) async {
         ?.showSnackBar(SnackBar(
             content: Text(text), duration: const Duration(seconds: 10))));
   }
+  unawaited(_announceChristmas(firstLaunch: welcome));
   // Not awaited: the first schedule needs the calendars, which can be slow.
   unawaited(Reminders.instance.start());
 }
 
+/// A small note, on the first few launches, that the Christmas page style exists. Someone on their
+/// very first launch has nothing to be told about what is new.
+Future<void> _announceChristmas({required bool firstLaunch}) async {
+  const key = 'christmas_style_note_shown';
+  const times = 3;
+  final p = await SharedPreferences.getInstance();
+  final shown = p.getInt(key) ?? 0;
+  if (shown >= times) return;
+  // A first launch has nothing to be told about what is new.
+  await p.setInt(key, firstLaunch ? times : shown + 1);
+  if (firstLaunch) return;
+  WidgetsBinding.instance.addPostFrameCallback((_) => _messenger.currentState
+      ?.showSnackBar(SnackBar(
+          content: Text(tr('New: a Christmas page style. Find it in Settings.')),
+          behavior: SnackBarBehavior.floating,
+          action: SnackBarAction(
+              label: tr('Try now'),
+              onPressed: () => _navigator.currentState?.push(
+                  MaterialPageRoute<void>(builder: (_) => const SettingsPage()))),
+          duration: const Duration(seconds: 8))));
+}
+
 /// For messages from before any screen is up (a failed Google sign-in).
 final _messenger = GlobalKey<ScaffoldMessengerState>();
+final _navigator = GlobalKey<NavigatorState>();
 
 class CalendarApp extends StatelessWidget {
   const CalendarApp({
@@ -156,6 +182,7 @@ class CalendarApp extends StatelessWidget {
           [FontSettings.instance, ThemeSettings.instance, EffectsSettings.instance]),
       builder: (context, _) => MaterialApp(
         scaffoldMessengerKey: _messenger,
+        navigatorKey: _navigator,
         onGenerateTitle: (_) => tr('Calendar'),
         supportedLocales: supportedLanguages,
         localizationsDelegates: GlobalMaterialLocalizations.delegates,

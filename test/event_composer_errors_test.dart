@@ -6,6 +6,7 @@ import 'package:calendar_masha/main.dart';
 import 'package:calendar_masha/storage/planner_store.dart';
 import 'package:calendar_masha/theme_settings.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -114,6 +115,30 @@ void main() {
     await tester.tap(find.byIcon(Icons.tune));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('notes keep to the ruled lines at a bigger system text size',
+      (tester) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await open(tester);
+    final notes =
+        find.byWidgetPredicate((w) => w is TextField && w.maxLines == null).first;
+    await tester.tap(notes);
+    await tester.pumpAndSettle();
+    await tester.enterText(notes, 'one\ntwo\nthree');
+    await tester.pumpAndSettle();
+    final ed = tester.allRenderObjects
+        .whereType<RenderEditable>()
+        .firstWhere((r) => r.text?.toPlainText() == 'one\ntwo\nthree');
+    final a = ed.getLocalRectForCaret(const TextPosition(offset: 0));
+    final b = ed.getLocalRectForCaret(const TextPosition(offset: 8));
+    // Line to line exactly one rule apart (28 normally, 36 while typing on
+    // a phone), not 30% more.
+    expect(b.top - a.top, anyOf(closeTo(56, 0.01), closeTo(72, 0.01)));
+    expect(a.height, lessThan(28));
+    // Lets the typed note's delayed save run.
+    await tester.pump(const Duration(seconds: 5));
+  });
 
   testWidgets('the calendar picker failing says why', (tester) async {
     await open(tester, setUp: (c) => c.failCalendars = true);

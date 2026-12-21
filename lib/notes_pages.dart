@@ -219,10 +219,16 @@ class _NotePageViewState extends State<_NotePageView> {
             expands: true,
             stylusHandwritingEnabled: !InkSettings.instance.penOn,
             cursorColor: _accentColor,
+            // As tall as the letters, not the whole ruled line.
+            cursorHeight: _caretHeight(context, 16, _lineHeight),
             style: TextStyle(
-                fontSize: 16, color: _inkColor, height: _lineHeight / 16),
-            strutStyle: const StrutStyle(
-                fontSize: 16, height: _lineHeight / 16, forceStrutHeight: true),
+                fontSize: 16,
+                color: _inkColor,
+                height: _lineFactor(context, _lineHeight, 16)),
+            strutStyle: StrutStyle(
+                fontSize: 16,
+                height: _lineFactor(context, _lineHeight, 16),
+                forceStrutHeight: true),
             decoration: const InputDecoration(
               isCollapsed: true,
               border: InputBorder.none,

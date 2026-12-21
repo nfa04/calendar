@@ -181,6 +181,15 @@ class _EventComposerState extends State<_EventComposer> {
             tr("Changing the time of a repeating event isn't supported here."))));
   }
 
+  void _explainNoMove() {
+    final e = _event!;
+    final why = e.recurring
+        ? "A repeating event can't be moved to another calendar here."
+        : "There is no other calendar this event can be moved to.";
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(tr(why))));
+  }
+
   Future<void> _pickTimes() async {
     final e = _event;
     if (e != null && _multiDay(e)) return _details();
@@ -426,11 +435,35 @@ class _EventComposerState extends State<_EventComposer> {
                       ]),
                     ),
                 ],
-                child: _ChipSlot(_chosen?.color, outline: true),
+                // A thumb needs more than the 20px slot: on a phone the tap
+                // area reaches 44 wide, taken from the time slot beside it.
+                child: SizedBox(
+                  width: _ChipSlot.width(context) + _chipTapExtra(context),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _ChipSlot(_chosen?.color, outline: true),
+                  ),
+                ),
+              ),
+            )
+          else if (editing)
+            // Not movable: a tap says why. Without this it fell through to
+            // the page, which ended the editing.
+            TextFieldTapRegion(
+              child: InkWell(
+                onTap: _explainNoMove,
+                child: SizedBox(
+                  width: _ChipSlot.width(context) + _chipTapExtra(context),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _ChipSlot(
+                        CalendarService.instance.calendarColor(_event!.calendarId)),
+                  ),
+                ),
               ),
             )
           else
-            _ChipSlot(editing ? CalendarService.instance.calendarColor(_event!.calendarId) : _chosen?.color),
+            _ChipSlot(_chosen?.color),
           TextFieldTapRegion(
             child: InkWell(
               onTap: locked ? _explainLocked : _pickTimes,
@@ -438,7 +471,9 @@ class _EventComposerState extends State<_EventComposer> {
                   ? () => setState(() => _start = _end = null)
                   : null,
               child: SizedBox(
-                width: (editing ? 52 + 36 : 92) - _ChipSlot.width(context),
+                width: (editing ? 52 + 36 : 92) -
+                    _ChipSlot.width(context) -
+                    ((editing || _calendars.length > 1) ? _chipTapExtra(context) : 0),
                 // The time is scaled to fit this slot; the right padding
                 // keeps a gap before the title, which otherwise touches it.
                 child: Padding(
@@ -485,13 +520,16 @@ class _EventComposerState extends State<_EventComposer> {
               onSubmitted: (_) => _submit(),
               textInputAction: TextInputAction.done,
               cursorColor: _accentColor,
-              strutStyle: _lineStrut(line),
-              style: TextStyle(fontSize: 14, color: _inkColor),
+              // As tall as the letters, not the whole ruled line.
+              cursorHeight: _caretHeight(context, 14, line),
+              strutStyle: _lineStrut(context, line),
+              style: TextStyle(fontSize: 14, color: _inkColor, height: _lineFactor(context, line, 14)),
               decoration: InputDecoration(
                 isCollapsed: true,
                 border: InputBorder.none,
                 hintText: tr(editing ? 'Title' : 'New event…'),
-                hintStyle: TextStyle(fontSize: 14, color: _mutedColor),
+                hintStyle:
+                    TextStyle(fontSize: 14, color: _mutedColor, height: _lineFactor(context, line, 14)),
               ),
             ),
           ),
@@ -503,7 +541,7 @@ class _EventComposerState extends State<_EventComposer> {
                 '  ${eventPeople(_event!).map((p) => p.name ?? p.email).join(', ')}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                strutStyle: _lineStrut(line),
+                strutStyle: _lineStrut(context, line),
                 style: TextStyle(fontSize: 12, color: _mutedColor),
               ),
             ),
@@ -532,6 +570,10 @@ class _EventComposerState extends State<_EventComposer> {
 /// line can't grow taller but a thumb needs about 44 to land on it.
 double _buttonWidth(BuildContext context) =>
     MediaQuery.sizeOf(context).width < 600 ? 44 : 30;
+
+/// Extra width given to the calendar chip's tap area on a phone.
+double _chipTapExtra(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < 600 ? 24 : 0;
 
 class _MiniButton extends StatelessWidget {
   const _MiniButton({required this.icon, required this.tooltip, this.onTap});

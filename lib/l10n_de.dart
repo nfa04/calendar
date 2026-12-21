@@ -444,6 +444,10 @@ const deStrings = <String, String>{
   'Custom repeat': 'Eigene Wiederholung',
   "Changing the time of a repeating event isn't supported here.":
       'Die Zeit eines wiederkehrenden Termins lässt sich hier nicht ändern.',
+  "A repeating event can't be moved to another calendar here.":
+      'Ein wiederkehrender Termin lässt sich hier nicht in einen anderen Kalender verschieben.',
+  'There is no other calendar this event can be moved to.':
+      'Es gibt keinen anderen Kalender, in den sich dieser Termin verschieben lässt.',
   "Deleting a repeating event isn't supported here; it would remove every occurrence.":
       'Ein wiederkehrender Termin lässt sich hier nicht löschen; es würden alle Wiederholungen entfernt.',
   "This calendar can't change how an existing event repeats.": 'Bei diesem Kalender lässt sich die Wiederholung eines bestehenden Termins nicht ändern.',

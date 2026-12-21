@@ -313,7 +313,10 @@ class NotebookPdf {
       _tape(cv, Offset(inner.right - 46, inner.top + 6), tape[date.weekday - 1]);
     }
     if (_look.corners) {
-      for (final d in headerBells(Offset(inner.right - 118, headY - 20))) {
+      for (final d in [
+        ...headerBells(Offset(inner.right - 82, headY - 20)),
+        ...hollySprig(Offset(inner.right - 42, headY - 9)),
+      ]) {
         cv.polygon(d.points, d.color, d.alpha);
       }
     }

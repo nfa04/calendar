@@ -68,7 +68,8 @@ class ExportLook {
   /// A huge faint week number behind a week.
   final bool bigNumber;
 
-  /// Mistletoe in the corners of the pages, and bells in the top ones.
+  /// Garlands of pine, bells and mistletoe along the pages' edges, and holly
+  /// on each day's heading.
   final bool corners;
 }
 
@@ -144,7 +145,6 @@ enum ExportStyle {
     muted: Color(0xFF7E8A7F),
     rule: Color(0xFFE2D9C8),
     accent: Color(0xFFB3342F),
-    sprig: Color(0xFF2E6B45),
     corners: true,
   )),
   inkSaver('Ink saver', ExportLook(
