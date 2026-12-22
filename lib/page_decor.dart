@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart' show Colors;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 
 import 'export/export_style.dart';
@@ -307,20 +308,29 @@ List<DecoShape> christmasCorners(Size size, {double scale = 1}) {
 
 /// Paints the corner art of [look], if it has any.
 class CornerArtPainter extends CustomPainter {
-  const CornerArtPainter(this.look, {this.dark = false});
+  CornerArtPainter(this.look, {this.dark = false, this.scroll})
+      : super(repaint: scroll);
   final ExportLook look;
   final bool dark;
+
+  /// (pixels, maxScrollExtent) of scrolling content the art lies on.
+  final ValueListenable<(double, double)>? scroll;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (!look.corners) return;
-    for (final s in christmasCorners(size)) {
+    final (pixels, extent) = scroll?.value ?? (0.0, 0.0);
+    canvas.save();
+    canvas.translate(0, -pixels);
+    for (final s in christmasCorners(Size(size.width, size.height + extent))) {
       final c = dark ? Color.lerp(s.color, const Color(0xFF1B1B1E), 0.3)! : s.color;
       canvas.drawPath(Path()..addPolygon(s.points, true),
           Paint()..color = c.withValues(alpha: s.alpha));
     }
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(CornerArtPainter old) => old.look != look || old.dark != dark;
+  bool shouldRepaint(CornerArtPainter old) =>
+      old.look != look || old.dark != dark || old.scroll != scroll;
 }

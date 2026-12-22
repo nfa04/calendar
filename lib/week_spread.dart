@@ -2155,6 +2155,67 @@ class _Book extends StatelessWidget {
   }
 }
 
+/// The body with the corner garlands: the top one scrolls away with the
+/// content and the bottom one only comes into view at the end of it.
+class _ScrollingCorners extends StatefulWidget {
+  const _ScrollingCorners({required this.look, required this.dark, required this.child});
+
+  final ExportLook look;
+  final bool dark;
+  final Widget child;
+
+  @override
+  State<_ScrollingCorners> createState() => _ScrollingCornersState();
+}
+
+class _ScrollingCornersState extends State<_ScrollingCorners> {
+  final _offset = ValueNotifier<(double, double)>((0, 0));
+
+  @override
+  void dispose() {
+    _offset.dispose();
+    super.dispose();
+  }
+
+  bool _onNotification(Notification n) {
+    if (n is ScrollNotification || n is ScrollMetricsNotification) {
+      final m = n is ScrollNotification
+          ? n.metrics
+          : (n as ScrollMetricsNotification).metrics;
+      if (m.axis == Axis.vertical && (n as ViewportNotificationMixin).depth == 0) {
+        final v = (m.pixels.clamp(0.0, double.infinity),
+            m.maxScrollExtent.isFinite ? m.maxScrollExtent : 0.0);
+        if (v != _offset.value) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _offset.value = v;
+          });
+        }
+      }
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.passthrough,
+    children: [
+      NotificationListener<Notification>(
+        onNotification: _onNotification,
+        child: widget.child,
+      ),
+      Positioned.fill(
+        child: IgnorePointer(
+          child: ClipRect(
+            child: CustomPaint(
+              painter: CornerArtPainter(widget.look, dark: widget.dark, scroll: _offset),
+            ),
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
 /// The paper, border and rounded corners around the open pages.
 class _BookFrame extends StatelessWidget {
   const _BookFrame({required this.child, this.clip = true});
@@ -2217,13 +2278,10 @@ class _BookFrame extends StatelessWidget {
                     ),
                   ),
                 ),
-              body,
               if (corners)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(painter: CornerArtPainter(look, dark: Palette.dark)),
-                  ),
-                ),
+                _ScrollingCorners(look: look, dark: Palette.dark, child: body)
+              else
+                body,
               if (textured)
                 Positioned.fill(
                   child: IgnorePointer(
