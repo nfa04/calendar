@@ -124,6 +124,14 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
         for (final a in CalendarAccounts.instance.set) ReminderSource(a.key, a.title),
       ];
 
+  /// The accounts with events to remind of: those set up, and those that must
+  /// sign in again, whose saved events are still shown (a Google account is
+  /// not [CalendarAccount.isSet] then).
+  static List<CalendarAccount> get _known => [
+        for (final a in CalendarAccounts.instance.slots)
+          if (a.isSet || a.needsSignIn) a,
+      ];
+
   /// The source of the events of [calendarId].
   static String sourceOf(String calendarId) =>
       CalendarAccounts.instance.owner(calendarId)?.key ?? ReminderSource.device;
@@ -137,6 +145,9 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> enabled() async {
     for (final s in sources) {
       if (await fromApp(s.key)) return true;
+    }
+    for (final a in _known) {
+      if (await fromApp(a.key)) return true;
     }
     return events != null; // tests: decided per event
   }
@@ -213,8 +224,9 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   ///
   /// In the app, events come through [CalendarService] (saved events when
   /// offline, waiting changes included). In the background they are read from
-  /// the servers directly, so the outbox is only ever sent by the app; when a
-  /// server can't be reached there, everything is left as it was.
+  /// the servers directly, so the outbox is only ever sent by the app; for what
+  /// can't be read there, the saved events stand in and the reminders already
+  /// waiting are kept.
   Future<void> reschedule({bool background = false}) {
     // One at a time: two plans at once would both show a missed reminder.
     final run = _running.then((_) => _reschedule(background));
@@ -489,39 +501,53 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The events of the sources this app reminds of, straight from the
   /// servers and the device, without the calendars the user switched off.
-  /// Throws when an account can't be read.
+  /// The last is whether something could not be read: one account or calendar
+  /// failing must not stop the others' reminders, nor cancel its own.
   Future<(List<CalendarEvent>, List<CalendarInfo>, bool)> _readInBackground(
       DateTime from, DateTime to) async {
     final events = <CalendarEvent>[];
     final calendars = <CalendarInfo>[];
-    for (final a in CalendarAccounts.instance.set) {
-      if (!await fromApp(a.key)) continue;
-      calendars.addAll(await a.provider.inner.listCalendars());
+    var partial = false;
+    // What the device saved is the best there is for what can't be read.
+    Future<void> addSaved(CalendarAccount a, bool Function(CalendarEvent) wanted) async {
       try {
+        events.addAll((await a.provider.savedEvents(from, to)).where(wanted));
+      } catch (e) {
+        debugPrint('Reminders: no saved events of ${a.key}: $e');
+      }
+    }
+
+    for (final a in _known) {
+      if (!await fromApp(a.key)) continue;
+      try {
+        calendars.addAll(await a.provider.inner.listCalendars());
         events.addAll(await a.provider.inner.listEvents(from, to));
       } on PartialReadException catch (e) {
-        // One calendar failing must not stop the others' reminders; for it,
-        // what the device saved is the best there is.
+        partial = true;
         events.addAll(e.events);
-        try {
-          events.addAll([
-            for (final s in await a.provider.savedEvents(from, to))
-              if (e.failedCalendars.contains(s.calendarId)) s,
-          ]);
-        } catch (_) {}
+        await addSaved(a, (s) => e.failedCalendars.contains(s.calendarId));
+      } catch (e) {
+        partial = true;
+        debugPrint('Reminders: could not read ${a.key}: $e');
+        await addSaved(a, (_) => true);
       }
     }
     if (await fromApp(ReminderSource.device)) {
       final device = DeviceCalendarProvider();
       if (device.isAvailable && await device.hasAccess()) {
-        events.addAll(await device.listEvents(from, to));
+        try {
+          events.addAll(await device.listEvents(from, to));
+        } catch (e) {
+          partial = true;
+          debugPrint('Reminders: could not read the device calendars: $e');
+        }
       }
     }
     final visible = <CalendarEvent>[];
     for (final e in events) {
       if (await CalendarService.instance.isCalendarVisible(e.calendarId)) visible.add(e);
     }
-    return (visible, calendars, false);
+    return (visible, calendars, partial);
   }
 
   Future<void> _registerTask() async {
@@ -601,6 +627,7 @@ void reminderTask() {
   Workmanager().executeTask((task, _) async {
     DartPluginRegistrant.ensureInitialized();
     L10n.setLocale(PlatformDispatcher.instance.locale);
+    OfflineCalendar.sendsWaiting = false;
     try {
       CalendarOutbox.instance.attach(await PlannerStore.open());
       await CalendarAccounts.instance.load();

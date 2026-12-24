@@ -1001,7 +1001,14 @@ class OfflineCalendar implements CalendarProvider, CalendarCreator {
     _startRetry();
   }
 
-  void _startRetry() => _retry ??= Timer.periodic(retryEvery, (_) => flush());
+  /// Whether waiting changes are sent again by themselves. Off in the
+  /// background task, which only reads: the app alone sends the outbox.
+  static bool sendsWaiting = true;
+
+  void _startRetry() {
+    if (!sendsWaiting) return;
+    _retry ??= Timer.periodic(retryEvery, (_) => flush());
+  }
 
   /// Sends the waiting changes, oldest first, until the server can't be
   /// reached. A change the server refuses is kept in the list of changes
