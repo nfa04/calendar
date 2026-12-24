@@ -26,6 +26,8 @@ class InkCanvas extends StatefulWidget {
     this.width = 2,
     this.fingerDraws = false,
     this.eraserRadius = 9,
+    this.zoom = 1,
+    this.edge = Size.infinite,
     this.onStroke,
     this.onErase,
     this.onReplace,
@@ -59,6 +61,14 @@ class InkCanvas extends StatefulWidget {
   final double width;
   final bool fingerDraws;
   final double eraserRadius;
+
+  /// The scale this canvas is shown at (by a [FittedBox] around it, see
+  /// [inkZoom]). Strokes and [width] are in its own, unscaled pixels; what is
+  /// meant for the hand, such as [eraserRadius], keeps its size on screen.
+  final double zoom;
+
+  /// New strokes end at this right and bottom edge, see [InkStroke.trimmedTo].
+  final Size edge;
   final ValueChanged<InkStroke>? onStroke;
 
   /// Strokes to remove: erased, or deleted from a lasso selection.
@@ -74,6 +84,9 @@ class InkCanvas extends StatefulWidget {
 enum _Gesture { draw, erase, lasso, move }
 
 class _InkCanvasState extends State<InkCanvas> {
+  /// One pixel on the screen, in the canvas's own.
+  double get _px => 1 / widget.zoom;
+
   final _live = _Ping();
   final _liveStroke = _LiveStroke();
   final _hidden = <InkStroke>{}; // erased during the current gesture
@@ -147,7 +160,7 @@ class _InkCanvasState extends State<InkCanvas> {
       _erase(at);
     } else if (widget.lassoing) {
       final sel = _selectionBounds;
-      if (sel != null && sel.inflate(12).contains(at)) {
+      if (sel != null && sel.inflate(12 * _px).contains(at)) {
         _gesture = _Gesture.move;
         _dragFrom = at;
         _drag = Offset.zero;
@@ -180,12 +193,12 @@ class _InkCanvasState extends State<InkCanvas> {
         _add(at, _pressure(e));
         final dt = (e.timeStamp - _lastTime).inMicroseconds;
         if (dt > 0 && widget.onDrawSpeed != null) {
-          widget.onDrawSpeed!((at - _lastAt).distance / dt * 1e6);
+          widget.onDrawSpeed!((at - _lastAt).distance / _px / dt * 1e6);
         }
         _lastAt = at;
         _lastTime = e.timeStamp;
       case _Gesture.lasso:
-        if ((_lasso.last - at).distanceSquared >= 4) {
+        if ((_lasso.last - at).distanceSquared >= 4 * _px * _px) {
           _lasso.add(at);
           _live.ping();
         }
@@ -204,7 +217,7 @@ class _InkCanvasState extends State<InkCanvas> {
   void _add(Offset p, double? pressure) {
     final pts = _liveStroke.points;
     // Skip samples that would only add noise and bytes.
-    if (pts.isNotEmpty && (pts.last - p).distanceSquared < 0.5) return;
+    if (pts.isNotEmpty && (pts.last - p).distanceSquared < 0.5 * _px * _px) return;
     pts.add(p);
     _liveStroke.pressures.add(pressure ?? -1);
     _live.ping();
@@ -213,7 +226,7 @@ class _InkCanvasState extends State<InkCanvas> {
   void _erase(Offset at) {
     var changed = false;
     for (final s in widget.strokes) {
-      if (!_hidden.contains(s) && s.touches(at, widget.eraserRadius)) {
+      if (!_hidden.contains(s) && s.touches(at, widget.eraserRadius * _px)) {
         _hidden.add(s);
         changed = true;
       }
@@ -236,11 +249,11 @@ class _InkCanvasState extends State<InkCanvas> {
             : loop.skip(1).fold(Rect.fromPoints(loop.first, loop.first),
                 (r, p) => r.expandToInclude(Rect.fromPoints(p, p)));
         setState(() {
-          _selected = box.shortestSide < 6
+          _selected = box.shortestSide < 6 * _px
               // A tap picks the stroke under it.
               ? [
                   for (final s in widget.strokes)
-                    if (s.touches(loop.first, 6)) s
+                    if (s.touches(loop.first, 6 * _px)) s
                 ].reversed.take(1).toList()
               : [
                   for (final s in widget.strokes)
@@ -275,7 +288,7 @@ class _InkCanvasState extends State<InkCanvas> {
             pressures: pr,
             color: widget.color,
             width: widget.width,
-            tool: widget.tool));
+            tool: widget.tool).trimmedTo(widget.edge));
         _live.ping();
     }
   }
@@ -349,6 +362,7 @@ class _InkCanvasState extends State<InkCanvas> {
                 selection: sel,
                 area: box.biggest,
                 color: widget.resolveColor(0),
+                size: _DeleteButton.onScreen * _px,
                 onTap: _deleteSelection,
               ),
           ],
@@ -364,6 +378,7 @@ class _DeleteButton extends StatelessWidget {
     required this.selection,
     required this.area,
     required this.color,
+    required this.size,
     required this.onTap,
   });
 
@@ -372,21 +387,22 @@ class _DeleteButton extends StatelessWidget {
   final Color color;
   final VoidCallback onTap;
 
-  static const _size = 30.0;
+  final double size;
+  static const onScreen = 30.0;
 
   @override
   Widget build(BuildContext context) {
-    final left = (selection.right - _size)
-        .clamp(0.0, math.max(0.0, area.width - _size))
+    final left = (selection.right - size)
+        .clamp(0.0, math.max(0.0, area.width - size))
         .toDouble();
-    var top = selection.top - _size - 4;
+    var top = selection.top - size - 4;
     if (top < 0) top = selection.bottom + 4;
-    if (top + _size > area.height) top = math.max(0.0, selection.top);
+    if (top + size > area.height) top = math.max(0.0, selection.top);
     return Positioned(
       left: left,
       top: top,
-      width: _size,
-      height: _size,
+      width: size,
+      height: size,
       child: Semantics(
         button: true,
         label: 'Delete selection',
@@ -495,13 +511,13 @@ class _LivePainter extends CustomPainter {
       canvas.translate(s._drag.dx, s._drag.dy);
       _paintAll(canvas, size, s._selected, w.resolveColor);
       canvas.restore();
-      _dashed(canvas, Path()..addRect(sel.shift(s._drag).inflate(4)), guide);
+      _dashed(canvas, Path()..addRect(sel.shift(s._drag).inflate(4 * s._px)), guide, s._px);
     }
 
     if (s._lasso.length > 1) {
       final p = Path()..addPolygon(s._lasso, true);
       canvas.drawPath(p, Paint()..color = guide.withValues(alpha: 0.06));
-      _dashed(canvas, p, guide);
+      _dashed(canvas, p, guide, s._px);
     }
 
     final live = s._liveStroke;
@@ -516,14 +532,14 @@ class _LivePainter extends CustomPainter {
     ).paintOn(canvas, Paint()..color = w.resolveColor(w.color)..isAntiAlias = true);
   }
 
-  static void _dashed(Canvas canvas, Path path, Color color) {
+  static void _dashed(Canvas canvas, Path path, Color color, double px) {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
+      ..strokeWidth = 1.2 * px;
     for (final m in path.computeMetrics()) {
-      for (var d = 0.0; d < m.length; d += 9) {
-        canvas.drawPath(m.extractPath(d, math.min(d + 5, m.length)), paint);
+      for (var d = 0.0; d < m.length; d += 9 * px) {
+        canvas.drawPath(m.extractPath(d, math.min(d + 5 * px, m.length)), paint);
       }
     }
   }

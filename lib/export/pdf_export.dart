@@ -515,13 +515,14 @@ class NotebookPdf {
   void _ink_(_Cv cv, Rect box, String key) {
     final strokes = source.ink(key);
     if (strokes.isEmpty) return;
+    final zoom = inkZoom(strokes, box.size);
     cv.save();
     cv.clip(box);
     // Highlighter goes beneath everything else, as on screen.
     for (final pass in [true, false]) {
       for (final s in strokes) {
         if (s.tool.under != pass || s.points.isEmpty) continue;
-        cv.polygon(_outline(s, box.topLeft), InkPalette.resolveFor(s.color, dark: false),
+        cv.polygon(_outline(s, box.topLeft, zoom), InkPalette.resolveFor(s.color, dark: false),
             s.tool.opacity);
       }
     }
@@ -529,9 +530,10 @@ class NotebookPdf {
   }
 
   /// The filled shape of a stroke, with round ends, as a polygon.
-  List<Offset> _outline(InkStroke s, Offset origin) {
-    final (c, half) = s.skeleton;
-    final pts = [for (final p in c) p + origin];
+  List<Offset> _outline(InkStroke s, Offset origin, double zoom) {
+    final (c, thick) = s.skeleton;
+    final half = [for (final h in thick) h * zoom];
+    final pts = [for (final p in c) p * zoom + origin];
     final n = pts.length;
     if (n < 2) return _circle(pts.first, math.max(half.first, 0.4));
     final left = <Offset>[], right = <Offset>[];

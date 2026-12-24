@@ -58,6 +58,9 @@ class InkStroke {
 
   final InkTool tool;
 
+  /// The furthest right and down the pen went.
+  late final Offset _reach = _boundsOf(points).bottomRight;
+
   Path? _ribbon;
   Rect? _bounds;
   List<Offset>? _smooth;
@@ -89,6 +92,41 @@ class InkStroke {
       color: color,
       width: width,
       tool: tool);
+
+  /// The stroke without what runs past the right or bottom edge of a surface
+  /// of [size] (either may be infinite). A pen that lands on the surface may
+  /// slide off it; what it draws there is never seen, and must not make the
+  /// stroke seem to come from a larger surface (see [inkZoom]).
+  InkStroke trimmedTo(Size size) {
+    bool inside(Offset p) => p.dx <= size.width && p.dy <= size.height;
+    if (!inside(points.first) || points.every(inside)) return this;
+    final pts = <Offset>[], pr = <double>[];
+    void add(Offset p, double? pressure) {
+      pts.add(p);
+      if (pressure != null) pr.add(pressure);
+    }
+
+    add(points.first, pressures?.first);
+    for (var i = 1; i < points.length; i++) {
+      final a = points[i - 1], b = points[i];
+      if (inside(a) != inside(b)) {
+        // Where the line crosses the edge, from its end inside.
+        final (from, to) = inside(a) ? (a, b) : (b, a);
+        var t = 1.0;
+        if (to.dx > size.width) t = math.min(t, (size.width - from.dx) / (to.dx - from.dx));
+        if (to.dy > size.height) t = math.min(t, (size.height - from.dy) / (to.dy - from.dy));
+        final p = Offset.lerp(from, to, t)!;
+        add(Offset(math.min(p.dx, size.width), math.min(p.dy, size.height)), pressures?[i]);
+      }
+      if (inside(b)) add(b, pressures?[i]);
+    }
+    return InkStroke(
+        points: pts,
+        pressures: pressures == null ? null : pr,
+        color: color,
+        width: width,
+        tool: tool);
+  }
 
   /// Whether at least half of the stroke's length lies inside [lasso].
   /// Measured along the line rather than by counting points, since a mouse
@@ -275,6 +313,31 @@ class InkStroke {
     }
     if (see) canvas.restore();
   }
+}
+
+/// How much to shrink [strokes] (all together, towards the top left) so that
+/// ink drawn on a larger surface shows whole on one of [size]; 1 when it fits.
+/// The height may be infinite, for a surface that grows with its ink.
+///
+/// Strokes don't say how large their surface was. But a pen always lands on
+/// it, so a stroke that starts beyond the edge came from a larger one. One
+/// that only runs a little past the edge may just be a pen that slid off
+/// here, and is cut off as it was when drawn.
+double inkZoom(Iterable<InkStroke> strokes, Size size) {
+  if (size.isEmpty) return 1;
+  var right = 0.0, bottom = 0.0, startX = 0.0, startY = 0.0;
+  for (final s in strokes) {
+    final r = s._reach;
+    right = math.max(right, r.dx);
+    bottom = math.max(bottom, r.dy);
+    startX = math.max(startX, s.points.first.dx);
+    startY = math.max(startY, s.points.first.dy);
+  }
+  double fit(double have, double start, double end, double slip) =>
+      start > have + 0.5 || end > have * slip ? have / end : 1;
+  // Writing runs into the next day's lines far more easily than off the side.
+  return math.min(fit(size.width, startX, right, 1.08),
+      size.height.isFinite ? fit(size.height, startY, bottom, 1.25) : 1);
 }
 
 /// Compact binary form for a list of strokes: float32 points, one byte of

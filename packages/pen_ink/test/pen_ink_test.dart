@@ -184,4 +184,91 @@ void main() {
     await t.tap(find.bySemanticsLabel('Delete selection'));
     expect(gone, [moved!.single]);
   });
+
+  group('ink from a larger surface', () {
+    InkStroke line(List<Offset> p) => InkStroke(points: p);
+    const phone = Size(360, 200);
+
+    test('is shrunk to fit, whole', () {
+      final wide = [
+        line(const [Offset(10, 10), Offset(60, 20)]),
+        line(const [Offset(500, 10), Offset(600, 20)]),
+      ];
+      expect(inkZoom(wide, phone), closeTo(0.6, 1e-9));
+      expect(inkZoom(wide, const Size(600, 200)), 1);
+      final tall = [line(const [Offset(10, 390), Offset(20, 400)])];
+      expect(inkZoom(tall, phone), 0.5);
+      expect(inkZoom(tall, const Size(360, double.infinity)), 1);
+      // A single long line that starts on the page but clearly leaves it.
+      expect(inkZoom([line(const [Offset(5, 5), Offset(720, 5)])], phone), 0.5);
+      expect(inkZoom(const [], phone), 1);
+      expect(inkZoom(wide, Size.zero), 1);
+    });
+
+    test('a pen that slid off the edge shrinks nothing', () {
+      expect(inkZoom([line(const [Offset(300, 5), Offset(380, 5)])], phone), 1);
+      expect(inkZoom([line(const [Offset(30, 150), Offset(30, 240)])], phone), 1);
+    });
+
+    test('what a pen draws past the edge is trimmed', () {
+      final s = InkStroke(
+          points: const [Offset(300, 10), Offset(400, 10), Offset(400, 30), Offset(300, 30)],
+          pressures: const [0.1, 0.2, 0.3, 0.4]);
+      final t = s.trimmedTo(const Size(350, double.infinity));
+      expect(t.points,
+          const [Offset(300, 10), Offset(350, 10), Offset(350, 30), Offset(300, 30)]);
+      expect(t.pressures, hasLength(4));
+      expect(identical(s.trimmedTo(Size.infinite), s), isTrue);
+    });
+  });
+
+  testWidgets('a canvas shown smaller draws, trims and erases in its own pixels',
+      (tester) async {
+    final strokes = <InkStroke>[];
+    var erasing = false;
+    late StateSetter set;
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+      alignment: Alignment.topLeft,
+      child: SizedBox(
+        width: 200,
+        height: 100,
+        child: StatefulBuilder(builder: (_, s) {
+          set = s;
+          return FittedBox(
+            fit: BoxFit.fill,
+            child: SizedBox(
+              width: 400,
+              height: 200,
+              child: InkCanvas(
+                strokes: strokes,
+                resolveColor: (_) => const Color(0xFF000000),
+                enabled: true,
+                erasing: erasing,
+                fingerDraws: true,
+                zoom: 0.5,
+                edge: const Size(400, 200),
+                onStroke: (x) => s(() => strokes.add(x)),
+                onErase: (hit) => s(() => strokes.removeWhere(hit.contains)),
+              ),
+            ),
+          );
+        }),
+      ),
+    )));
+    final g = await tester.startGesture(const Offset(150, 50));
+    await g.moveBy(const Offset(40, 0));
+    await g.moveBy(const Offset(40, 0));
+    await g.up();
+    await tester.pump();
+    expect(strokes.single.points.first, const Offset(300, 100));
+    expect(strokes.single.points.last, const Offset(400, 100));
+    set(() => erasing = true);
+    await tester.pump();
+    // 8 pixels away on the screen: within the eraser's reach there.
+    await tester.tapAt(const Offset(170, 58));
+    await tester.pump();
+    expect(strokes, isEmpty);
+  });
 }

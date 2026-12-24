@@ -2465,10 +2465,12 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
       lines += 1;
     }
     var px = _overhead + lines * _lineHeight;
-    // Handwriting is stored in pixels from the day's top-left, so the day
-    // must be tall enough to show all of it.
-    for (final st in InkBook.instance.strokesOf(sec.storageKey)) {
-      px = math.max(px, st.bounds.bottom + 6);
+    // The day must be tall enough to show all of its handwriting, at the
+    // size [_SectionInk] shows it.
+    final strokes = InkBook.instance.strokesOf(sec.storageKey);
+    final zoom = inkZoom(strokes, Size(width + 28, double.infinity));
+    for (final st in strokes) {
+      px = math.max(px, st.bounds.bottom * zoom + 6);
     }
     // The day must be tall enough to hold its photos. Only their size
     // counts: the photos are kept inside the day (see SectionPhotos'
@@ -2758,6 +2760,9 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
                   // Photos keep their place on the day as it is normally
                   // laid out, however much it grows or shrinks for typing.
                   photoHeight: base[i],
+                  inkHeight: widget.weighted
+                      ? double.infinity
+                      : math.max(h / n, base[i]),
                   // While typing, the notes come first; "Show all" waits.
                   expanded:
                       !(typing && i == f) &&
@@ -2867,6 +2872,7 @@ class _SectionView extends StatelessWidget {
     this.fullEvents = false,
     this.typing = false,
     this.photoHeight,
+    this.inkHeight,
     this.expanded = false,
     this.onToggleExpand,
     this.editing,
@@ -2893,6 +2899,9 @@ class _SectionView extends StatelessWidget {
   /// The height photos are laid out on (they are placed by fractions of
   /// it); null for the day's actual height.
   final double? photoHeight;
+
+  /// See [_SectionInk.height].
+  final double? inkHeight;
 
   final Section section;
   final Notes notes;
@@ -3226,7 +3235,9 @@ class _SectionView extends StatelessWidget {
           ),
         // Handwriting covers the section and a margin around it, so a stroke
         // starting just beside the date still lands on the page.
-        Positioned.fill(child: _SectionInk(storageKey: section.storageKey)),
+        Positioned.fill(
+          child: _SectionInk(storageKey: section.storageKey, height: inkHeight),
+        ),
       ],
     );
   }
@@ -4000,37 +4011,78 @@ IconData _toolIcon(InkTool t) => switch (t) {
   InkTool.highlighter => Icons.border_color_outlined,
 };
 
-/// The handwriting layer of one section, above its text.
-class _SectionInk extends StatelessWidget {
-  const _SectionInk({required this.storageKey});
+/// The handwriting layer of one section, above its text. Ink from a larger
+/// screen is shown smaller, so that all of it is on the page.
+class _SectionInk extends StatefulWidget {
+  const _SectionInk({required this.storageKey, this.height});
 
   final String storageKey;
 
+  /// How high the section is as it is normally laid out: squeezed (another
+  /// day is being typed in), its ink is covered, not shrunk. Infinite if it
+  /// grows with its ink. Null: as high as it is, and what the keyboard takes.
+  final double? height;
+
+  @override
+  State<_SectionInk> createState() => _SectionInkState();
+}
+
+class _SectionInkState extends State<_SectionInk> {
+  double _zoom = 1;
+  (String, Size)? _zoomOf;
+
+  /// While the page stays open the ink only ever gets smaller: rubbing out
+  /// the outermost stroke must not make the others jump.
+  double _zoomFor(List<InkStroke> strokes, Size size) {
+    final now = inkZoom(strokes, size);
+    final of = (widget.storageKey, size);
+    _zoom = of == _zoomOf && strokes.isNotEmpty ? math.min(_zoom, now) : now;
+    _zoomOf = of;
+    return _zoom;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final storageKey = widget.storageKey;
     final book = InkBook.instance, ink = InkSettings.instance;
-    return ListenableBuilder(
+    return LayoutBuilder(
+      builder: (context, box) => ListenableBuilder(
       listenable: Listenable.merge([ink, book.revisionOf(storageKey)]),
       builder: (context, _) {
         if (!ink.visible) return const SizedBox.shrink();
-        return InkCanvas(
-          strokes: book.strokesOf(storageKey),
-          resolveColor: InkPalette.resolve,
-          enabled: ink.penOn,
-          erasing: ink.erasing,
-          lassoing: ink.lassoing,
-          tool: ink.tool,
-          color: ink.color,
-          width: ink.width,
-          fingerDraws: ink.fingerDraws,
-          onStroke: (s) => book.add(storageKey, s),
-          onErase: (hit) => book.erase(storageKey, hit),
-          onReplace: (old, moved) => book.replace(storageKey, old, moved),
-          onDrawStart: PaperSounds.instance.penDown,
-          onDrawSpeed: PaperSounds.instance.penSpeed,
-          onDrawEnd: PaperSounds.instance.penUp,
+        final strokes = book.strokesOf(storageKey);
+        final view = View.of(context);
+        final height = widget.height ??
+            box.maxHeight + view.viewInsets.bottom / view.devicePixelRatio;
+        final area = Size(box.maxWidth, math.max(box.maxHeight, height));
+        final zoom = _zoomFor(strokes, area);
+        return FittedBox(
+          fit: BoxFit.fill,
+          child: SizedBox.fromSize(
+            size: box.biggest / zoom,
+            child: InkCanvas(
+              strokes: strokes,
+              resolveColor: InkPalette.resolve,
+              enabled: ink.penOn,
+              erasing: ink.erasing,
+              lassoing: ink.lassoing,
+              tool: ink.tool,
+              color: ink.color,
+              width: ink.width / zoom,
+              zoom: zoom,
+              edge: area / zoom,
+              fingerDraws: ink.fingerDraws,
+              onStroke: (s) => book.add(storageKey, s),
+              onErase: (hit) => book.erase(storageKey, hit),
+              onReplace: (old, moved) => book.replace(storageKey, old, moved),
+              onDrawStart: PaperSounds.instance.penDown,
+              onDrawSpeed: PaperSounds.instance.penSpeed,
+              onDrawEnd: PaperSounds.instance.penUp,
+            ),
+          ),
         );
       },
+      ),
     );
   }
 }
