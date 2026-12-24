@@ -1,7 +1,7 @@
 name: Release
 
-# Push a tag such as v1.0.0 (after changing `version:` in pubspec.yaml to match): this builds every platform
-# and attaches the downloads to a GitHub Release.
+# Push a tag such as v1.0.0 (after changing `version:` in pubspec.yaml to match): this tests and builds
+# every platform and, if all of it passes, attaches the downloads to a GitHub Release.
 on:
   push:
     tags: ['v*']
@@ -10,12 +10,17 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
     uses: ./.github/workflows/builds.yml
     secrets: inherit
 
   publish:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

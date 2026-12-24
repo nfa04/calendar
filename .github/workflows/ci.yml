@@ -4,6 +4,8 @@ on:
   push:
     branches: ['**']
   pull_request:
+  # release.yml runs the same tests for a version tag before it publishes
+  workflow_call:
 
 # one run per branch: a newer push cancels the one before it
 concurrency:
