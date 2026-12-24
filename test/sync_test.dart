@@ -345,4 +345,19 @@ void main() {
     expect(cals.map((c) => c.name), ['Work']);
     a.engine.dispose();
   });
+
+  test('the account is told by server and user, not by password or spelling', () async {
+    final dav = CalDavProvider(client: MockClient((_) async => http.Response('', 404)));
+    final backend = CalDavSyncBackend(dav);
+    expect(backend.account, isNull);
+    Future<String?> of(String url, String user, String password) async {
+      await dav.save(CalDavConfig(url: url, username: user, password: password));
+      return backend.account;
+    }
+
+    final first = await of('https://x.org/dav/', 'ann', 'p');
+    expect(await of('https://X.org/dav', 'Ann', 'new'), first);
+    expect(await of('https://y.org/dav/', 'ann', 'p'), isNot(first));
+    expect(await of('https://x.org/dav/', 'bob', 'p'), isNot(first));
+  });
 }

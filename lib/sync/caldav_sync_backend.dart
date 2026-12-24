@@ -30,6 +30,15 @@ class CalDavSyncBackend implements SyncBackend {
   bool get signedOut => _dav.needsSignIn;
 
   @override
+  String? get account {
+    final c = _dav.config;
+    if (c == null) return null;
+    // Uri writes the host in lower case.
+    final url = '${Uri.tryParse(c.url) ?? c.url}'.replaceFirst(RegExp(r'/+$'), '');
+    return 'caldav|$url|${c.username.toLowerCase()}';
+  }
+
+  @override
   Future<void> prepare() => _guard(() async {
         _collection = await _dav.dataCollection();
       });

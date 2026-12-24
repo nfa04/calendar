@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -32,6 +33,17 @@ abstract class SyncAdapter {
   /// last agreed, keeping both edits visible. Null: this kind of item can't be
   /// joined, and the newer edit wins whole.
   Uint8List? merge(String key, Uint8List local, Uint8List remote) => null;
+
+  /// Whether an item, once made, is only ever deleted, never changed.
+  bool get neverEdited => false;
+}
+
+/// Which of two different notebooks to keep, see [SyncEngine.choose].
+enum NotebookCopy { device, account }
+
+/// The account was changed while a sync was talking to it.
+class _AccountChanged implements Exception {
+  const _AccountChanged();
 }
 
 /// Keeps the notebook identical on every device that shares a backend.
@@ -42,6 +54,12 @@ abstract class SyncAdapter {
 /// edit is lost, and when it can't the newer edit wins. A copy nobody edited
 /// here simply takes the server's. Deleting leaves a tombstone so it
 /// propagates too (an edit beats a delete).
+///
+/// The version tags belong to one account ([SyncBackend.account]). When the
+/// notebook moves to another one, everything is compared afresh; if that
+/// account holds a notebook that contradicts this one, nothing is synced until
+/// the user has said which to keep ([choiceNeeded], [choose]).
+///
 /// Local edits call [touch]; a sync runs shortly afterwards, when the app
 /// opens, and on demand.
 class SyncEngine extends ChangeNotifier {
@@ -80,7 +98,39 @@ class SyncEngine extends ChangeNotifier {
   DateTime? get lastSync => _lastSync;
   String? get error => _error;
 
-  static const _kEnabled = 'sync_enabled', _kLast = 'sync_last';
+  static const _kEnabled = 'sync_enabled', _kLast = 'sync_last', _kAccount = 'sync_account';
+
+  /// The account [_meta] is about; null before the first sync.
+  String? _account;
+
+  /// What the user chose to keep on moving to [_account], for the items not
+  /// yet settled with it (no version) and not edited since [_keepAt]. Null
+  /// once all are.
+  NotebookCopy? _keep;
+  int _keepAt = 0;
+
+  /// The account whose notebook differs, until the user has chosen.
+  String? _undecided;
+  NotebookCopy? _answer;
+
+  /// Whether sync waits for [choose].
+  bool get choiceNeeded => _undecided != null && _answer == null;
+
+  /// Shows the question. Set by the app.
+  Future<void> Function()? ask;
+
+  /// Keeps [copy] where the notebooks differ, and syncs.
+  Future<void> choose(NotebookCopy copy) async {
+    if (_undecided == null) return;
+    _answer = copy;
+    await syncNow();
+  }
+
+  Future<void> _saveAccount() async {
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_kAccount,
+        jsonEncode({'id': _account, 'keep': ?_keep?.name, 'at': _keepAt}));
+  }
 
   Future<void> attach(PlannerStore store, Iterable<SyncAdapter> adapters) async {
     _store = store;
@@ -94,6 +144,13 @@ class SyncEngine extends ChangeNotifier {
     _enabled = p.getBool(_kEnabled) ?? false;
     final last = p.getInt(_kLast);
     _lastSync = last == null ? null : DateTime.fromMillisecondsSinceEpoch(last);
+    final about = p.getString(_kAccount);
+    if (about != null) {
+      final j = jsonDecode(about) as Map<String, dynamic>;
+      _account = j['id'] as String?;
+      _keep = NotebookCopy.values.asNameMap()[j['keep']];
+      _keepAt = j['at'] as int? ?? 0;
+    }
   }
 
   Future<void> setEnabled(bool v) async {
@@ -101,6 +158,7 @@ class SyncEngine extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     await p.setBool(_kEnabled, v);
     _error = null;
+    _undecided = _answer = null;
     ProblemCenter.instance.clear(_problemId);
     notifyListeners();
     if (v) syncNow();
@@ -132,6 +190,7 @@ class SyncEngine extends ChangeNotifier {
   Future<void> syncNow() async {
     final b = backend, store = _store;
     if (!_enabled || b == null || store == null) return;
+    if (_undecided != b.account) _undecided = _answer = null;
     if (!b.ready) {
       if (b.signedOut) {
         // The sign-in notice already says so; just wait for it.
@@ -146,6 +205,10 @@ class SyncEngine extends ChangeNotifier {
       _again = true;
       return;
     }
+    if (choiceNeeded) {
+      _fail(_differs);
+      return;
+    }
     _running = true;
     _error = null;
     notifyListeners();
@@ -157,13 +220,23 @@ class SyncEngine extends ChangeNotifier {
         await a.flush();
       }
       _timer?.cancel();
+      final account = b.account;
+      if (account != null && _account == null) {
+        _account = account;
+        await _saveAccount();
+      }
       await b.prepare();
+      if (account != null && account != _account && !await _move(b, account)) {
+        throw SyncException(_differs);
+      }
+      _checkAccount(b);
       // A write refused because another device got in first is retried after
       // reading its copy; a few rounds are plenty.
       var failed = <String>[];
       for (var round = 0; round < 4; round++) {
         _conflicted = false;
         final remote = await b.list();
+        _checkAccount(b);
         await _track();
         failed = await _pull(b, remote);
         failed.addAll(await _push(b, remote));
@@ -178,10 +251,16 @@ class SyncEngine extends ChangeNotifier {
       } else {
         ok = true;
         ProblemCenter.instance.clear(_problemId);
+        if (_keep != null) {
+          _keep = null;
+          await _saveAccount();
+        }
       }
       _lastSync = DateTime.now();
       final p = await SharedPreferences.getInstance();
       await p.setInt(_kLast, _lastSync!.millisecondsSinceEpoch);
+    } on _AccountChanged {
+      _again = true; // Start over with the new one.
     } on SyncException catch (e) {
       _error = e.message;
     } catch (e) {
@@ -190,7 +269,10 @@ class SyncEngine extends ChangeNotifier {
       if (_error != null) _report(_error!);
       _running = false;
       notifyListeners();
-      if (_again) {
+      if (choiceNeeded) {
+        _again = false;
+        unawaited(ask?.call());
+      } else if (_again) {
         _again = false;
         schedule();
       } else if (!ok && _enabled) {
@@ -222,19 +304,76 @@ class SyncEngine extends ChangeNotifier {
       source: 'sync',
       message: tr('The notebook could not be synced: {reason}', {'reason': message}),
       level: ProblemLevel.problem,
-      actionLabel: tr('Try again'),
-      action: syncNow,
+      actionLabel: choiceNeeded ? tr('Choose…') : tr('Try again'),
+      action: choiceNeeded ? () async => ask?.call() : syncNow,
     ));
   }
 
-  /// Forgets what was synchronised, e.g. after switching to another server,
-  /// so everything is compared and uploaded afresh.
-  Future<void> reset() async {
-    _meta.clear();
-    ProblemCenter.instance.clear(_problemId);
-    await _store?.clearSyncMeta();
+  static String get _differs =>
+      tr('This account holds a different notebook. Choose which one to keep.');
+
+  /// The answers of another account than [_meta] is about must not be used.
+  void _checkAccount(SyncBackend b) {
+    final now = b.account;
+    if (now != null ? now != _account : !b.ready) throw const _AccountChanged();
+  }
+
+  /// Moves the notebook to [account]. False: the user must choose first.
+  /// Until then the records stay those of the old account, so going back to
+  /// it changes nothing.
+  Future<bool> _move(SyncBackend b, String account) async {
+    if (_answer == null && await _contradicts(b)) {
+      if (b.account != account) throw const _AccountChanged();
+      _undecided = account;
+      return false;
+    }
+    if (b.account != account) throw const _AccountChanged();
+    // Times and deletions stay: they say what happened here.
+    for (final e in _meta.entries.toList()) {
+      _meta[e.key] = e.value.copyWith(dirty: true, clearVersion: true);
+    }
+    await _store!.unsyncAll();
+    _account = account;
+    _keep = _answer;
+    _keepAt = _clock();
+    _undecided = _answer = null;
+    await _saveAccount();
     _lastSync = null;
-    notifyListeners();
+    return true;
+  }
+
+  /// Whether the notebook in [b] has an item that can be neither added to
+  /// this one nor joined with it.
+  Future<bool> _contradicts(SyncBackend b) async {
+    final both = <String>[];
+    for (final id in (await b.list()).keys) {
+      final (adapter, key) = _split(id) ?? (null, '');
+      if (adapter == null) continue;
+      final here = await adapter.read(key) != null;
+      if (here ? !adapter.neverEdited : _meta.containsKey(id)) both.add(id);
+    }
+    for (var i = 0; i < both.length; i += 4) {
+      final found = await Future.wait([
+        for (final id in both.skip(i).take(4)) _contradictory(b, id),
+      ]);
+      if (found.contains(true)) return true;
+    }
+    return false;
+  }
+
+  Future<bool> _contradictory(SyncBackend b, String id) async {
+    final RemoteItem? item;
+    try {
+      item = await b.read(id);
+    } on SyncException catch (e) {
+      if (e.fatal) rethrow;
+      return false; // Unreadable: the sync itself says so.
+    }
+    if (item == null) return false;
+    final (adapter, key) = _split(id)!;
+    final mine = await adapter.read(key), theirs = item.deleted ? null : item.data;
+    if (_same(mine, theirs)) return false;
+    return mine == null || theirs == null || adapter.merge(key, mine, theirs) == null;
   }
 
   /// Registers local items that predate sync. They get time 0, so anything
@@ -275,6 +414,7 @@ class SyncEngine extends ChangeNotifier {
             return null;
           }),
       ]);
+      _checkAccount(b);
       for (final item in items) {
         if (item == null) continue;
         final version = remote[item.id]!;
@@ -332,6 +472,19 @@ class SyncEngine extends ChangeNotifier {
               remoteVersion: version));
       return false;
     }
+    final joined = mine == null || theirs == null ? null : adapter.merge(key, mine, theirs);
+    if (joined == null &&
+        _keep != null &&
+        local.remoteVersion == null &&
+        local.updatedAt <= _keepAt) {
+      // The user said which notebook to keep.
+      if (_keep == NotebookCopy.account) {
+        await adopt();
+        return true;
+      }
+      await _setMeta(item.id, _supersede(local, item, version));
+      return false;
+    }
     if (theirs == null) {
       // Deleted elsewhere, edited here: the edit survives and goes back up.
       await _setMeta(item.id, _supersede(local, item, version));
@@ -342,7 +495,6 @@ class SyncEngine extends ChangeNotifier {
       await adopt();
       return true;
     }
-    final joined = adapter.merge(key, mine, theirs);
     if (joined == null) {
       // Can't be joined: the newer edit wins, whole.
       if (item.updatedAt > local.updatedAt) {
@@ -391,6 +543,7 @@ class SyncEngine extends ChangeNotifier {
         if (e.value.dirty && _split(e.key) != null) e.key,
     ];
     for (final id in ids) {
+      _checkAccount(b);
       final sent = _meta[id]!;
       try {
         final (adapter, key) = _split(id)!;

@@ -16,6 +16,7 @@ import 'effects_settings.dart';
 import 'font_settings.dart';
 import 'ink_book.dart';
 import 'install_hint.dart';
+import 'notebook_choice.dart';
 import 'notes_book.dart';
 import 'onboarding.dart';
 import 'page_themes.dart';
@@ -98,6 +99,10 @@ Future<void> _startApp(List<String> args) async {
   // The notebook lives in the first account that is set up.
   SyncEngine.instance.backend = AutoSyncBackend.of(
       () => [for (final a in CalendarAccounts.instance.slots) a.sync]);
+  SyncEngine.instance.ask = () async {
+    final context = _navigator.currentContext;
+    if (context != null) await askWhichNotebook(context);
+  };
   String? signInProblem;
   if (kIsWeb) {
     // Google sign-in leaves the page: save the last few keystrokes and

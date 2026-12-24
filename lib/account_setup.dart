@@ -11,16 +11,11 @@ import 'sync/sync_engine.dart';
 
 /// Setting up and removing calendar accounts: the one flow Settings and the
 /// first-launch welcome both use.
+///
+/// The notebook is kept in one account. Whenever that may be another one now,
+/// a sync is started: [SyncEngine] notices, and asks if the copies differ.
 class AccountSetup {
   AccountSetup._();
-
-  /// The notebook is kept in one account; a different one means a different
-  /// copy, so sync starts over when that account changes.
-  static Future<void> notebookMayHaveChanged(CalendarAccount? before) async {
-    if (identical(before, CalendarService.instance.accounts.notebook)) return;
-    await SyncEngine.instance.reset();
-    SyncEngine.instance.syncNow();
-  }
 
   /// Asks for a CalDAV login ([existing] to change one) and keeps the
   /// account. Whether one was saved.
@@ -29,7 +24,6 @@ class AccountSetup {
   static Future<bool> addCalDav(BuildContext context,
       [CalendarAccount? existing, bool passwordAgain = false]) async {
     final accounts = CalendarService.instance.accounts;
-    final before = accounts.notebook;
     final account = existing ?? accounts.blank(AccountKind.caldav);
     final config = account.dav!.config;
     final saved = await showDialog<bool>(
@@ -42,7 +36,7 @@ class AccountSetup {
     );
     if (saved != true) return false;
     await accounts.keep(account);
-    await notebookMayHaveChanged(before);
+    SyncEngine.instance.syncNow();
     return true;
   }
 
@@ -61,7 +55,6 @@ class AccountSetup {
       return tr('Google sign-in could not be finished. Please try again.');
     }
     final accounts = CalendarService.instance.accounts;
-    final before = accounts.notebook;
     try {
       final pending = jsonDecode(pendingJson) as Map<String, dynamic>;
       final account = accounts.googleSlot(pending['account'] as String?);
@@ -76,7 +69,7 @@ class AccountSetup {
           return tr('This account is already added.');
         }
         await accounts.keep(account);
-        await notebookMayHaveChanged(before);
+        SyncEngine.instance.syncNow();
       }
     } on CalendarException catch (e) {
       return e.message;
@@ -91,7 +84,6 @@ class AccountSetup {
   /// account being signed in, so another tap can cancel it.
   static Future<String?> addGoogle(void Function(CalendarAccount) started) async {
     final accounts = CalendarService.instance.accounts;
-    final before = accounts.notebook;
     final blank = accounts.blank(AccountKind.google);
     started(blank);
     try {
@@ -101,7 +93,7 @@ class AccountSetup {
           return tr('This account is already added.');
         }
         await accounts.keep(blank);
-        await notebookMayHaveChanged(before);
+        SyncEngine.instance.syncNow();
       }
     } on CalendarException catch (e) {
       return e.message;
@@ -139,7 +131,6 @@ class AccountSetup {
     await accounts.remove(account);
     if (wasNotebook) {
       if (account.dav != null) await SyncEngine.instance.setEnabled(false);
-      await SyncEngine.instance.reset();
       SyncEngine.instance.syncNow();
     }
   }

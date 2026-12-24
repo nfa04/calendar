@@ -11,6 +11,19 @@ const deAppStrings = <String, String>{
   'The notebook could not be synced: {reason}':
       'Das Notizbuch konnte nicht synchronisiert werden: {reason}',
   'another device kept changing it': 'ein anderes Gerät hat es laufend geändert',
+  'Which notebook should be kept?': 'Welches Notizbuch soll bleiben?',
+  'Your account ({name}) already holds a notebook that differs from the one on this device.':
+      'In deinem Konto ({name}) liegt schon ein Notizbuch, das sich von dem auf diesem Gerät unterscheidet.',
+  'Where they differ (day colours, photos, pages, things you deleted), the one you choose replaces the other.':
+      'Wo sie sich unterscheiden (Tagesfarben, Fotos, Seiten, Gelöschtes), ersetzt das gewählte das andere.',
+  'Notes and handwriting that are in both are joined, so nothing you wrote there is lost.':
+      'Notizen und Handschrift, die in beiden stehen, werden zusammengefügt; davon geht nichts verloren.',
+  'Keep the account\'s': 'Das im Konto behalten',
+  'Keep this device\'s': 'Das auf diesem Gerät behalten',
+  'Later': 'Später',
+  'Choose…': 'Auswählen…',
+  'This account holds a different notebook. Choose which one to keep.':
+      'In diesem Konto liegt ein anderes Notizbuch. Wähle, welches bleiben soll.',
   'Waiting for you to sign in again.': 'Wartet darauf, dass du dich wieder anmeldest.',
   'Also written on another device at the same time':
       'Gleichzeitig auf einem anderen Gerät geschrieben',

@@ -71,6 +71,8 @@ class _Backend implements SyncBackend {
   @override
   bool get signedOut => false;
   @override
+  String? get account => 'fake';
+  @override
   Future<void> prepare() async {}
   @override
   Future<Map<String, String>> list() async => {...versions};

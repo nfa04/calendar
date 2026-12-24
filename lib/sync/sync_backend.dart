@@ -58,6 +58,10 @@ abstract class SyncBackend {
   /// notebook: sync waits for the sign-in instead of moving to another account.
   bool get signedOut => false;
 
+  /// Which account this is, the same on every start; another server, user or
+  /// kind of account gives another one. Null: not known (yet).
+  String? get account => null;
+
   /// Creates whatever is needed on the server (a folder, a calendar…).
   Future<void> prepare();
 

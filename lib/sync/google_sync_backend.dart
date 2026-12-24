@@ -17,6 +17,9 @@ class GoogleSyncBackend implements SyncBackend {
   final GoogleCalendarProvider _google;
   String? _calendar;
 
+  /// The [account] that [_calendar] was found in.
+  String? _calendarOf;
+
   /// Chunks last seen per item, to remove leftovers when an item shrinks.
   final _counts = <String, int>{};
 
@@ -35,8 +38,17 @@ class GoogleSyncBackend implements SyncBackend {
   bool get signedOut => _google.needsSignIn;
 
   @override
+  String? get account {
+    final email = _google.email;
+    return email == null ? null : 'google|${email.toLowerCase()}';
+  }
+
+  @override
   Future<void> prepare() => _guard(() async {
-        if (_calendar != null) return;
+        // Signing in again may have been with another Google account.
+        if (_calendar != null && _calendarOf == account) return;
+        _calendar = null;
+        _calendarOf = account;
         final found = <String>[];
         String? page;
         do {
@@ -246,6 +258,8 @@ class AutoSyncBackend implements SyncBackend {
   bool get ready => _active.ready;
   @override
   bool get signedOut => _active.signedOut;
+  @override
+  String? get account => _active.account;
   @override
   Future<void> prepare() => _active.prepare();
   @override

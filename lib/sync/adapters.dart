@@ -104,6 +104,8 @@ class PhotoSyncAdapter extends SyncAdapter {
   @override
   String get prefix => 'photo';
   @override
+  bool get neverEdited => true;
+  @override
   Future<List<String>> keys() => PhotoBook.instance.pictureKeys();
   @override
   Future<Uint8List?> read(String key) => PhotoBook.instance.pictureBytes(key);

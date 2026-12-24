@@ -317,7 +317,10 @@ class PlannerStore {
           },
           conflictAlgorithm: ConflictAlgorithm.replace);
 
-  Future<void> clearSyncMeta() => _db.delete('sync_meta');
+  /// Everything still has to be compared with a server never synced with. The
+  /// times and deletions stay.
+  Future<void> unsyncAll() =>
+      _db.update('sync_meta', {'dirty': 1, 'remote_version': null});
 
   // --- Key listings, so the sync can find what exists ----------------------
 
