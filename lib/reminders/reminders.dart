@@ -17,6 +17,7 @@ import '../calendar/offline_calendar.dart';
 import '../l10n.dart';
 import '../problems.dart';
 import '../storage/planner_store.dart';
+import '../storage/secrets.dart';
 import 'background_task.dart';
 import 'delivery.dart';
 import 'plan.dart';
@@ -630,6 +631,7 @@ void reminderTask() {
     OfflineCalendar.sendsWaiting = false;
     try {
       CalendarOutbox.instance.attach(await PlannerStore.open());
+      Secrets.instance.useSystem();
       await CalendarAccounts.instance.load();
       await Reminders.instance.reschedule(background: true);
     } catch (e) {

@@ -25,6 +25,7 @@ import 'reminders/reminders.dart';
 import 'settings_page.dart';
 import 'photos.dart';
 import 'storage/planner_store.dart';
+import 'storage/secrets.dart';
 import 'sync/adapters.dart';
 import 'sync/google_sync_backend.dart';
 import 'sync/sync_engine.dart';
@@ -85,6 +86,7 @@ Future<void> _startApp(List<String> args) async {
   final store = await PlannerStore.open();
   final notes = Notes(store, await store.loadNotes());
   final dayColors = await store.loadDayColors();
+  Secrets.instance.useSystem();
   await CalendarAccounts.instance.load();
   CalendarOutbox.instance.attach(store);
   await FontSettings.instance.load();

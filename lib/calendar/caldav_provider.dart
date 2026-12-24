@@ -13,6 +13,7 @@ import 'models.dart';
 import 'net_errors.dart';
 import '../l10n.dart';
 import '../problems.dart';
+import '../storage/secrets.dart';
 
 /// Where and how to reach a CalDAV server.
 class CalDavConfig {
@@ -93,7 +94,7 @@ class CalDavProvider implements CalendarProvider, CalendarCreator {
   }
 
   // --- Settings storage ------------------------------------------------------
-  // Kept in SharedPreferences (plain text in the app's private storage).
+  // Kept in SharedPreferences, but the password in [Secrets].
 
   String get _sfx => accountId == null ? '' : '_$accountId';
   String get _kUrl => 'caldav_url$_sfx';
@@ -103,13 +104,17 @@ class CalDavProvider implements CalendarProvider, CalendarCreator {
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     final url = p.getString(_kUrl);
+    final password = await Secrets.instance.read(_kPass) ?? '';
     _config = url == null || url.isEmpty
         ? null
         : CalDavConfig(
             url: url,
             username: p.getString(_kUser) ?? '',
-            password: p.getString(_kPass) ?? '');
-    _refused = p.getBool(_kRefused) ?? false;
+            password: password);
+    // A password that is missing (the phone was restored from a backup) or
+    // can't be read just now is asked for, not tried: the server would refuse
+    // it. Not saved as refused, so the next start looks again.
+    _refused = (p.getBool(_kRefused) ?? false) || password.isEmpty;
     _calendars = null;
   }
 
@@ -119,11 +124,11 @@ class CalDavProvider implements CalendarProvider, CalendarCreator {
     if (c == null) {
       await p.remove(_kUrl);
       await p.remove(_kUser);
-      await p.remove(_kPass);
+      await Secrets.instance.delete(_kPass);
     } else {
       await p.setString(_kUrl, c.url);
       await p.setString(_kUser, c.username);
-      await p.setString(_kPass, c.password);
+      await Secrets.instance.write(_kPass, c.password);
     }
     // A saved login was tested and works, or it was removed.
     _refused = false;

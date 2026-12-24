@@ -33,6 +33,16 @@ flutter run -d linux        # or android, ios, macos, windows, chrome
 flutter test
 ```
 
+On Linux, building needs the libsecret headers (`libsecret-1-dev`) and running
+needs the library (`libsecret-1-0`).
+
+### Where passwords are kept
+
+The CalDAV password and the Google token are kept in the Android Keystore, the
+iOS keychain, Windows' credential storage or the Linux keyring. Without a
+working keyring, on macOS (the app isn't signed) and in the browser they stay
+in the app's own settings, unencrypted.
+
 ### Google sign-in
 
 Google Calendar and the people picker need OAuth client ids, which are passed

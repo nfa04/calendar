@@ -39,7 +39,7 @@ Everything below is **fixed and guarded by tests**, except where noted.
 - **H1:** Google notes sync doesn't check versions on write. A small race is caught by the merge on the next pull.
 - **Sending a change found missing on the next read:** a just-sent change that the next read doesn't contain is checked by id (A1–A3). If the server's copy differs in title or time, for example because Google normalised it, the overlay is dropped early. The next read shows the server copy, so it flickers at worst.
 - **I1, I5:** console checks for Noel (OAuth publishing status, consent wording).
-- **I4:** sign-in data is not yet moved to the Keychain. That needs macOS Keychain entitlements and code signing, and if they're wrong she'd be signed out on every start. Do it with a real Mac to test.
+- **I4:** done on Android, iOS, Windows and Linux ([lib/storage/secrets.dart](../lib/storage/secrets.dart)); on macOS sign-in data is not yet moved to the Keychain. That needs macOS Keychain entitlements and code signing, and if they're wrong she'd be signed out on every start. Do it with a real Mac to test.
 
 ---
 

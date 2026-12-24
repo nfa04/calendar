@@ -17,6 +17,7 @@ import 'models.dart';
 import 'net_errors.dart';
 import '../l10n.dart';
 import '../problems.dart';
+import '../storage/secrets.dart';
 
 /// The one Google OAuth client the app signs in with, from the Google Cloud
 /// console (see docs/google-calendar.md): a "Desktop app" client, used on every
@@ -57,7 +58,8 @@ class GoogleOAuthConfig {
 ///
 /// Calendar ids are `google:` + Google's calendar id; an event's [CalendarEvent.id]
 /// is Google's event id (a single occurrence for repeating events).
-/// The tokens are kept in SharedPreferences, like the CalDAV password.
+/// The refresh token is kept in [Secrets], like the CalDAV password; the
+/// browser's token, good for an hour, in SharedPreferences.
 class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
   GoogleCalendarProvider({
     http.Client? client,
@@ -181,7 +183,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       return v is String && v.isNotEmpty ? v : null;
     }
 
-    _refreshToken = text(_kRefresh);
+    _refreshToken = await Secrets.instance.read(_kRefresh);
     _email = text(_kEmail);
     _signOutReason = text(_kReason);
     _accessToken = null;
@@ -297,7 +299,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       _email = _emailFrom(r.idToken);
       _calendars = null;
       final p = await SharedPreferences.getInstance();
-      await p.setString(_kRefresh, refresh);
+      await Secrets.instance.write(_kRefresh, refresh);
       if (_email != null) await p.setString(_kEmail, _email!);
       await _signedInNow();
       return true;
@@ -419,7 +421,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
       _email = _emailFrom(tokens['id_token'] as String?);
       _calendars = null;
       final p = await SharedPreferences.getInstance();
-      await p.setString(_kRefresh, refresh);
+      await Secrets.instance.write(_kRefresh, refresh);
       if (_email != null) await p.setString(_kEmail, _email!);
       await _signedInNow();
       return true;
@@ -447,7 +449,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     _refreshToken = _accessToken = _email = _expires = _signOutReason = null;
     _calendars = null;
     final p = await SharedPreferences.getInstance();
-    await p.remove(_kRefresh);
+    await Secrets.instance.delete(_kRefresh);
     await p.remove(_kEmail);
     await p.remove(_kReason);
     await p.remove(_kWebToken);
@@ -473,7 +475,7 @@ class GoogleCalendarProvider implements CalendarProvider, CalendarCreator {
     _calendars = null;
     _signOutReason = reason;
     final p = await SharedPreferences.getInstance();
-    await p.remove(_kRefresh);
+    await Secrets.instance.delete(_kRefresh);
     await p.remove(_kWebToken);
     await p.remove(_kWebExpires);
     await p.setString(_kReason, reason);
