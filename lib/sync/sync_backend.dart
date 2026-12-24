@@ -36,6 +36,17 @@ class SyncException implements Exception {
   String toString() => message;
 }
 
+/// The item is only partly on the server: a device is uploading it, or
+/// stopped halfway.
+class SyncIncomplete extends SyncException {
+  const SyncIncomplete(super.message, {required this.abandoned});
+
+  /// Nothing has been added for so long that nobody is uploading any more.
+  /// What was there before is already partly overwritten, so a device that
+  /// still has the item should upload its copy.
+  final bool abandoned;
+}
+
 /// The server's copy changed since we last saw it, so a write that expected
 /// the old version was refused. The engine reads the new copy and merges.
 class SyncConflict implements Exception {

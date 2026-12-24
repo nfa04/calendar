@@ -12,9 +12,15 @@ import '../l10n.dart';
 /// events as needed ("chunks"). The events sit on a far-away date and the
 /// calendar is hidden from the app's own calendar list.
 class GoogleSyncBackend implements SyncBackend {
-  GoogleSyncBackend(this._google);
+  GoogleSyncBackend(this._google, {DateTime Function()? clock})
+      : _clock = clock ?? DateTime.now;
 
   final GoogleCalendarProvider _google;
+  final DateTime Function() _clock;
+
+  /// An upload that got no new chunk for this long was given up. (One chunk
+  /// takes a minute at the very most.)
+  static const abandonedAfter = Duration(minutes: 10);
   String? _calendar;
 
   /// The [account] that [_calendar] was found in.
@@ -93,7 +99,9 @@ class GoogleSyncBackend implements SyncBackend {
             final id = props['nb_id'] as String?;
             if (id == null) continue;
             (tags[id] ??= []).add('${m['id']}=${m['etag']}');
-            counts[id] = int.tryParse('${props['nb_total']}') ?? 1;
+            // (The most of any chunk: an interrupted upload leaves two kinds.)
+            final total = int.tryParse('${props['nb_total']}') ?? 1;
+            if (total > (counts[id] ?? 0)) counts[id] = total;
           }
           page = r.json['nextPageToken'] as String?;
         } while (page != null);
@@ -108,6 +116,7 @@ class GoogleSyncBackend implements SyncBackend {
   @override
   Future<RemoteItem?> read(String id) => _guard(() async {
         final chunks = <int, Map>{};
+        DateTime? touched; // when Google last got a chunk
         String? page;
         do {
           final r = await _google.api('GET', _events, query: {
@@ -120,6 +129,8 @@ class GoogleSyncBackend implements SyncBackend {
             final props = ((e as Map)['extendedProperties']?['private'] as Map?) ?? const {};
             final n = int.tryParse('${props['nb_chunk']}');
             if (n != null) chunks[n] = props;
+            final at = DateTime.tryParse('${e['updated']}');
+            if (at != null && (touched == null || at.isAfter(touched))) touched = at;
           }
           page = r.json['nextPageToken'] as String?;
         } while (page != null);
@@ -137,7 +148,10 @@ class GoogleSyncBackend implements SyncBackend {
                 chunks[c]!['nb_updated'] == version &&
                 '${chunks[c]!['nb_total']}' == '$total');
         if (!complete) {
-          throw SyncException(tr('{id} is only partly uploaded; it will be picked up later.', {'id': id}));
+          throw SyncIncomplete(
+              tr('{id} is only partly uploaded; it will be picked up later.', {'id': id}),
+              abandoned: touched != null &&
+                  _clock().difference(touched) > abandonedAfter);
         }
         _counts[id] = total;
         final b64 = StringBuffer();
@@ -162,7 +176,18 @@ class GoogleSyncBackend implements SyncBackend {
         final b64 = item.deleted ? '' : base64.encode(item.data);
         final total = b64.isEmpty ? 1 : (b64.length / _chunkChars).ceil();
         final tags = <String>[];
+        // A device put to sleep between two chunks may wake up much later.
+        // Another one may have repaired the item by then ([SyncIncomplete]):
+        // the rest must not go on top of that. Look again and start over.
+        var last = _clock();
+        void stillOurs() {
+          final now = _clock();
+          if (now.difference(last) > abandonedAfter ~/ 2) throw const SyncConflict();
+          last = now;
+        }
+
         for (var c = 0; c < total; c++) {
+          stillOurs();
           final part = b64.isEmpty
               ? ''
               : b64.substring(
@@ -197,6 +222,7 @@ class GoogleSyncBackend implements SyncBackend {
           _check(r.status, r.error, tr('save {id}', {'id': item.id}));
           tags.add('$eid=${r.json['etag']}');
         }
+        if (total > 1) stillOurs();
         final old = _counts[item.id] ?? total;
         for (var c = total; c < old; c++) {
           await _google.api('DELETE', '$_events/${eventId(item.id, c)}');

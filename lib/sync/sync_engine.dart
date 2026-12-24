@@ -233,13 +233,16 @@ class SyncEngine extends ChangeNotifier {
       // A write refused because another device got in first is retried after
       // reading its copy; a few rounds are plenty.
       var failed = <String>[];
+      final sent = <String>{};
       for (var round = 0; round < 4; round++) {
-        _conflicted = false;
+        _conflicted = _unfinished = false;
         final remote = await b.list();
         _checkAccount(b);
         await _track();
         failed = await _pull(b, remote);
-        failed.addAll(await _push(b, remote));
+        final unsent = await _push(b, remote, sent);
+        // What couldn't be read but was replaced by our copy is fine now.
+        failed = [...failed.where((id) => !sent.contains(id)), ...unsent];
         if (!_conflicted) break;
       }
       if (_conflicted) {
@@ -248,7 +251,7 @@ class SyncEngine extends ChangeNotifier {
       if (failed.isNotEmpty) {
         _error = tr('Could not sync {n} item(s): {first}',
             {'n': failed.length, 'first': failed.first});
-      } else {
+      } else if (!_unfinished) {
         ok = true;
         ProblemCenter.instance.clear(_problemId);
         if (_keep != null) {
@@ -289,6 +292,10 @@ class SyncEngine extends ChangeNotifier {
 
   static const _problemId = 'sync-error';
   bool _conflicted = false;
+
+  /// Another device is in the middle of uploading an item: nothing is wrong,
+  /// but this sync has to be run again to get it.
+  bool _unfinished = false;
 
   void _fail(String message) {
     _error = message;
@@ -405,12 +412,19 @@ class SyncEngine extends ChangeNotifier {
           e.key,
     ];
     var changed = false;
+    final abandoned = <String>[];
     for (var i = 0; i < todo.length; i += 4) {
       final chunk = todo.skip(i).take(4);
       final items = await Future.wait([
         for (final id in chunk)
-          b.read(id).then<RemoteItem?>((v) => v).catchError((_) {
-            failed.add(id);
+          b.read(id).then<RemoteItem?>((v) => v).catchError((Object e) {
+            if (e is! SyncIncomplete) {
+              failed.add(id);
+            } else if (e.abandoned) {
+              abandoned.add(id);
+            } else {
+              _unfinished = true;
+            }
             return null;
           }),
       ]);
@@ -424,6 +438,15 @@ class SyncEngine extends ChangeNotifier {
         } catch (_) {
           failed.add(item.id);
         }
+      }
+    }
+    for (final id in abandoned) {
+      // Our copy, or that we deleted it, goes up in its place, with the time
+      // it has: should the other device come back, its edit is still newer.
+      // Without either there is nothing to be done here, now or later.
+      final local = _meta[id];
+      if (local != null) {
+        await _setMeta(id, local.copyWith(dirty: true, remoteVersion: remote[id]));
       }
     }
     if (changed) applied.value++;
@@ -529,8 +552,10 @@ class SyncEngine extends ChangeNotifier {
     return listEquals(a, b);
   }
 
-  /// Uploads local edits. Returns the ids that failed.
-  Future<List<String>> _push(SyncBackend b, Map<String, String> remote) async {
+  /// Uploads local edits, adding the ids to [done]. Returns the ones that
+  /// failed.
+  Future<List<String>> _push(
+      SyncBackend b, Map<String, String> remote, Set<String> done) async {
     final failed = <String>[];
     // An item we had uploaded that vanished from the server goes up again.
     for (final e in _meta.entries.toList()) {
@@ -556,6 +581,7 @@ class SyncEngine extends ChangeNotifier {
               data: data ?? Uint8List(0),
             ),
             expected: sent.remoteVersion);
+        done.add(id);
         final now = _meta[id]!;
         // Edited again while uploading: stays dirty for the next round.
         await _setMeta(
