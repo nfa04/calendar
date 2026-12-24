@@ -98,7 +98,7 @@ class FakeCalDav {
           return http.Response('', 412);
         }
         final ifMatch = req.headers['If-Match'];
-        if (ifMatch != null && (!exists || _etags['${cal.slug}/$name'] != ifMatch)) {
+        if (ifMatch != null && (!exists || (_etags['${cal.slug}/$name'] ?? '"0"') != ifMatch)) {
           return http.Response('', 412);
         }
         cal.events[name] = req.body;

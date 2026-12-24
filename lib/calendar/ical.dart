@@ -416,9 +416,10 @@ CalendarEvent? mainEvent(String ics, {required String id, required String calend
   return null;
 }
 
-/// True if the document's main event repeats.
-bool isRecurring(String ics) => unfoldLines(ics)
-    .any((l) => l.toUpperCase().startsWith('RRULE'));
+/// True if an event of the document repeats. Only the events' own properties
+/// count: the time zones beside them have an RRULE too (summer time).
+bool isRecurring(String ics) =>
+    _vevents(ics).any((v) => v.props.any((p) => p.name == 'RRULE'));
 
 /// Applies changes to the main VEVENT of [ics], keeping everything else
 /// (alarms, categories, unknown properties) as it was. Null = unchanged;

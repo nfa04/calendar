@@ -418,4 +418,48 @@ void main() {
       expect(d2.needsSignIn, isTrue);
     });
   });
+
+  group('an event with a time zone (which has an RRULE for summer time)', () {
+    String zoned([String more = '']) => 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n'
+        'BEGIN:VTIMEZONE\r\nTZID:Europe/Zurich\r\n'
+        'BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:19810329T020000\r\n'
+        'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\n'
+        'BEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19961027T030000\r\n'
+        'RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n'
+        'BEGIN:VEVENT\r\nUID:one\r\nDTSTART;TZID=Europe/Zurich:20260105T090000\r\n'
+        'DTEND;TZID=Europe/Zurich:20260105T100000\r\n${more}SUMMARY:Dentist\r\n'
+        'END:VEVENT\r\nEND:VCALENDAR\r\n';
+
+    Future<(FakeCalDav, CalDavProvider, CalendarEvent)> open(String ics) async {
+      SharedPreferences.setMockInitialValues({});
+      final server = FakeCalDav();
+      server.calendar('home').events['one.ics'] = ics;
+      final d = CalDavProvider(client: server.client);
+      await d.save(CalDavConfig(url: '${server.base}/dav/', username: 'u', password: 'p'));
+      final e = (await d.listEvents(DateTime(2026), DateTime(2026, 2))).single;
+      return (server, d, e);
+    }
+
+    test('that does not repeat can be moved and deleted', () async {
+      final (server, d, e) = await open(zoned());
+      final start = DateTime(2026, 1, 6, 11);
+      await d.updateEvent(e,
+          start: start, end: start.add(const Duration(hours: 1)), isAllDay: false);
+      final moved = (await d.listEvents(DateTime(2026), DateTime(2026, 2))).single;
+      expect(moved.start, start);
+      expect(moved.title, 'Dentist');
+      await d.deleteEvent(moved);
+      expect(server.calendar('home').events, isEmpty);
+    });
+
+    test('that does repeat still can not', () async {
+      final (server, d, e) = await open(zoned('RRULE:FREQ=WEEKLY\r\n'));
+      final start = DateTime(2026, 1, 6, 11);
+      await expectLater(
+          d.updateEvent(e, start: start, end: start.add(const Duration(hours: 1))),
+          throwsA(isA<CalendarException>()));
+      await expectLater(d.deleteEvent(e), throwsA(isA<CalendarException>()));
+      expect(server.calendar('home').events, hasLength(1));
+    });
+  });
 }
