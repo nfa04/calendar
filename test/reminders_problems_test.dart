@@ -2,6 +2,7 @@ import 'package:calendar_masha/calendar/models.dart';
 import 'package:calendar_masha/export/pdf_export.dart';
 import 'package:calendar_masha/l10n.dart';
 import 'package:calendar_masha/problems.dart';
+import 'package:calendar_masha/reminders/background_task.dart';
 import 'package:calendar_masha/reminders/delivery.dart';
 import 'package:calendar_masha/reminders/plan.dart';
 import 'package:calendar_masha/reminders/reminders.dart';
@@ -27,6 +28,15 @@ class _FakeAndroid extends AndroidFlutterLocalNotificationsPlugin {
     looks++;
     return allowed;
   }
+}
+
+/// Stands in for the system's periodic task.
+class _Task implements BackgroundTask {
+  var registered = 0, cancelled = 0;
+  @override
+  Future<void> register() async => registered++;
+  @override
+  Future<void> cancel() async => cancelled++;
 }
 
 class _Delivery implements ReminderDelivery {
@@ -188,12 +198,14 @@ void main() {
   });
   group('permission after a denial', () {
     late _FakeAndroid android;
+    late _Task task;
     late Reminders app; // plans from the calendars, so it asks
     var device = <CalendarEvent>[];
 
     setUp(() {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       android = _FakeAndroid();
+      task = _Task();
       FlutterLocalNotificationsPlatform.instance = android;
       SharedPreferences.setMockInitialValues({'reminders_from_app_device': true});
       device = [];
@@ -203,6 +215,7 @@ void main() {
         delivery: d,
         events: null,
         inAppRead: (_, _) async => (device, <CalendarInfo>[], false),
+        backgroundTask: task,
       );
     });
 
@@ -268,6 +281,13 @@ void main() {
       expect(await app.sendTest(), isTrue);
       expect(android.requests, 4);
       expect(denied(), isFalse);
+    });
+
+    test('the background task comes and goes with the reminders', () async {
+      await app.setFromApp('device', true);
+      expect((task.registered, task.cancelled), (1, 0));
+      await app.setFromApp('device', false);
+      expect((task.registered, task.cancelled), (1, 1));
     });
   });
 }

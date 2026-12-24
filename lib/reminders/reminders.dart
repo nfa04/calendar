@@ -8,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:workmanager/workmanager.dart';
+import 'package:workmanager/workmanager.dart' show Workmanager;
 
 import '../calendar/accounts.dart';
 import '../calendar/calendar_service.dart';
@@ -17,6 +17,7 @@ import '../calendar/offline_calendar.dart';
 import '../l10n.dart';
 import '../problems.dart';
 import '../storage/planner_store.dart';
+import 'background_task.dart';
 import 'delivery.dart';
 import 'plan.dart';
 import 'systemd.dart';
@@ -50,7 +51,8 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   Reminders._()
       : events = null,
         readFailed = null,
-        inAppRead = null;
+        inAppRead = null,
+        backgroundTask = const WorkmanagerTask(taskName, reminderTask);
   static final Reminders instance = Reminders._();
 
   /// For tests: [delivery] and [events] (with the calendars) in place of
@@ -62,10 +64,14 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     this.debounce = const Duration(seconds: 2),
     this.readFailed,
     this.inAppRead,
+    this.backgroundTask = const NoBackgroundTask(),
   }) {
     _delivery = delivery;
     _setUp = Future.value(delivery);
   }
+
+  /// The system's hourly task on iOS and Android.
+  final BackgroundTask backgroundTask;
 
   /// Where tests get events from; null for the calendars.
   @visibleForTesting
@@ -164,7 +170,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
     if (await enabled()) {
       await _registerTask();
     } else if (_mobile) {
-      await Workmanager().cancelByUniqueName(taskName);
+      await backgroundTask.cancel();
     }
     await _keepRunningIfReminding();
     await reschedule();
@@ -521,15 +527,7 @@ class Reminders extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _registerTask() async {
     if (!_mobile) return;
     try {
-      await Workmanager().initialize(reminderTask);
-      await Workmanager().registerPeriodicTask(
-        taskName,
-        taskName,
-        frequency: const Duration(hours: 1),
-        initialDelay: const Duration(hours: 1),
-        constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
-      );
+      await backgroundTask.register();
     } catch (e) {
       debugPrint('Background reminder task not registered: $e');
     }
